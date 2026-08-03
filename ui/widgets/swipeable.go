@@ -1,4 +1,4 @@
-package main
+package widgets
 
 import (
 	"math"
@@ -6,19 +6,24 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/gzjjjfree/practice/core"
 )
 
-// TouchInterceptor 作为触摸探测器，包裹在答题内容外面，放在滚动条里面
+// TouchInterceptor wraps content inside a scroll container to detect horizontal swipes.
 type TouchInterceptor struct {
 	widget.BaseWidget
 	Content      fyne.CanvasObject
-	ParentScroll *container.Scroll // 💡 核心：保存对外层滚动条的引用
+	ParentScroll *container.Scroll
 	OnSwipeLeft  func()
 	OnSwipeRight func()
 
 	accumX float32
 }
 
+// NewTouchInterceptor creates a touch interceptor for swipe-to-navigate.
+// Note: onLeft and onRight parameters are intentionally swapped
+// (left swipe = next question, right swipe = previous question).
 func NewTouchInterceptor(content fyne.CanvasObject, parent *container.Scroll, onLeft, onRight func()) *TouchInterceptor {
 	t := &TouchInterceptor{
 		Content:      content,
@@ -30,22 +35,18 @@ func NewTouchInterceptor(content fyne.CanvasObject, parent *container.Scroll, on
 	return t
 }
 
+// CreateRenderer returns a simple renderer wrapping the content.
 func (t *TouchInterceptor) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(t.Content)
 }
 
-// ==================== 核心：捕获手机端真实的手指划动 (Drag) ====================
-
+// Dragged detects horizontal vs vertical drag direction.
 func (t *TouchInterceptor) Dragged(e *fyne.DragEvent) {
-	// 判断主滑动方向：是横向(翻页) 还是 纵向(看长题)
 	if math.Abs(float64(e.Dragged.DX)) > math.Abs(float64(e.Dragged.DY)) {
-		// 1. 横向：累加位移，准备翻页
 		t.accumX += e.Dragged.DX
 	} else {
-		// 2. 纵向：清空横向累加，并将手指的位移直接“投喂”给外层滚动条！
 		t.accumX = 0
 		if t.ParentScroll != nil {
-			// 将 DragEvent 的位移完美转化为 ScrollEvent，让原生滚动条动起来
 			t.ParentScroll.Scrolled(&fyne.ScrollEvent{
 				Scrolled: e.Dragged,
 			})
@@ -53,17 +54,16 @@ func (t *TouchInterceptor) Dragged(e *fyne.DragEvent) {
 	}
 }
 
+// DragEnd checks if accumulated X exceeds threshold and triggers appropriate callback.
 func (t *TouchInterceptor) DragEnd() {
-	const threshold = float32(40.0)
-
-	if t.accumX < -threshold {
+	if t.accumX < -core.SwipeThreshold {
 		if t.OnSwipeLeft != nil {
 			t.OnSwipeLeft()
 		}
-	} else if t.accumX > threshold {
+	} else if t.accumX > core.SwipeThreshold {
 		if t.OnSwipeRight != nil {
 			t.OnSwipeRight()
 		}
 	}
-	t.accumX = 0 // 判定结束后清零
+	t.accumX = 0
 }

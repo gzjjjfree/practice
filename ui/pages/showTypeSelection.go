@@ -1,4 +1,4 @@
-package main
+package pages
 
 import (
 	"fmt"
@@ -7,48 +7,40 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/gzjjjfree/practice/core"
+	"github.com/gzjjjfree/practice/ui/widgets"
 )
 
-// ==================== 题型选择中间页 (带模式标签版) ====================
-func showTypeSelection(w fyne.Window, state *AppState, practiceMode string) {
-	backBtn := getBox("← 返回", 90, 35, &boxColor{textColor: "#000000", bgColor: "#F7F7F7", strokeColor: "#F7F7F7", textSize: 18}, true, false, func() { showHome(w, state) })
+// ShowTypeSelection renders the intermediate page for selecting question type before starting a practice mode.
+func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string, backToHome func()) {
+	backBtn := widgets.GetBox("← 返回", 90, 35, &widgets.BoxColor{TextColor: core.TextPrimaryColor, BgColor: core.SectionBgColor, StrokeColor: core.SectionBgColor, TextSize: 18}, true, false, func() {
+		if backToHome != nil {
+			backToHome()
+		}
+	})
 
-	// ✨ 核心修复 1：放弃 widget.NewLabel，改用 canvas.NewText
-	// 这样可以手动锁死字体颜色（如深灰色 #333333），确保在 WSL 暗色端和手机端都能清晰可见，不会隐形
-	modeText := canvas.NewText(practiceMode, hexColor("#333333"))
+	modeText := canvas.NewText(practiceMode, core.HexColor(core.TextSecondaryColor))
 	modeText.TextSize = 18
 	modeText.TextStyle = fyne.TextStyle{Bold: true}
-	modeText.Alignment = fyne.TextAlignTrailing // 文字靠右对齐
-
-	// 为了给靠右的文字四周留有一点点舒适的内边距，用 Padded 包裹一下
+	modeText.Alignment = fyne.TextAlignTrailing
 	rightBox := container.NewPadded(modeText)
-
-	// ✨ 核心修复 2：使用 NewBorder 布局
-	// 参数顺序：Top, Bottom, Left, Right, Center
-	// 把返回按钮卡在左边（Left），模式文本卡在右边（Right），中间（Center）塞一个隐形占位符
 	topBar := container.NewBorder(nil, nil, backBtn, rightBox, widget.NewLabel(""))
 
-	// 2. 当前题库名称显示区
 	bankNameText := widget.NewLabel("📖 " + state.CurrentFileName)
-	bankNameText.Alignment = fyne.TextAlignCenter // 🎯 保证文字在两行时也是居中的
-	bankNameText.Wrapping = fyne.TextWrapBreak    // 允许换行
+	bankNameText.Alignment = fyne.TextAlignCenter
+	bankNameText.Wrapping = fyne.TextWrapBreak
 	bankNameText.SizeName = theme.SizeNameWindowButtonHeight
 
-	bankNameBg := canvas.NewRectangle(hexColor("#ffffff"))
+	bankNameBg := canvas.NewRectangle(core.HexColor(core.CardBgColor))
 	bankNameBg.CornerRadius = 6
-	bankNameBg.StrokeColor = hexColor("#dddddd")
+	bankNameBg.StrokeColor = core.HexColor(core.BorderMediumColor)
 	bankNameBg.StrokeWidth = 1
+	bankNameCard := container.NewStack(bankNameBg, container.NewPadded(bankNameText))
 
-	bankNameCard := container.NewStack(
-		bankNameBg,
-		container.NewPadded(bankNameText),
-	)
-
-	// 3. 统计当前题库中真实存在哪些题型
 	typeSet := make(map[string]bool)
 	for _, q := range state.Questions {
 		if q.Type != "" {
@@ -56,20 +48,15 @@ func showTypeSelection(w fyne.Window, state *AppState, practiceMode string) {
 		}
 	}
 
-	// 定义全局固定的标准题型顺序
 	standardOrder := []string{"填空题", "单选题", "多选题", "判断题", "问答题"}
-
-	// 始终将 "全部题型" 放在第一位
 	availableTypes := []string{"全部题型"}
 
-	// 严格按照标准顺序检查
 	for _, stdType := range standardOrder {
 		if typeSet[stdType] {
 			availableTypes = append(availableTypes, stdType)
 		}
 	}
 
-	// 防御性检查
 	for t := range typeSet {
 		isStandard := false
 		for _, stdType := range standardOrder {
@@ -83,43 +70,36 @@ func showTypeSelection(w fyne.Window, state *AppState, practiceMode string) {
 		}
 	}
 
-	// 4. 渲染题型列表
 	listVBox := container.NewVBox()
 
 	for i, t := range availableTypes {
 		typeStr := t
 
-		rowBg := canvas.NewRectangle(hexColor("#ffffff"))
+		rowBg := canvas.NewRectangle(core.HexColor(core.CardBgColor))
 		rowBg.CornerRadius = 4
-		rowBg.StrokeColor = hexColor("#eeeeee")
+		rowBg.StrokeColor = core.HexColor(core.BorderLightColor)
 		rowBg.StrokeWidth = 1
 
 		lblText := fmt.Sprintf("题目%d. (%s)", i+1, typeStr)
-		rowLbl := canvas.NewText(lblText, hexColor("#222222"))
+		rowLbl := canvas.NewText(lblText, core.HexColor(core.TextBodyColor))
 		rowLbl.TextSize = 18
 
-		rowContent := container.NewBorder(
-			layout.NewSpacer(), layout.NewSpacer(), nil, nil,
-			container.NewPadded(rowLbl),
-		)
+		rowContent := container.NewBorder(layout.NewSpacer(), layout.NewSpacer(), nil, nil, container.NewPadded(rowLbl))
 		rowStack := container.NewStack(rowBg, rowContent)
 
-		clickableRow := NewClickableBox(rowStack, func() {
-			var tempList []Question
-			tempList = make([]Question, 0)
+		clickableRow := widgets.NewClickableBox(rowStack, func() {
+			var tempList []core.Question
+			tempList = make([]core.Question, 0)
 
-			// 按练习模式分类
 			switch practiceMode {
 			case "错题练习":
 				for _, q := range state.Questions {
-					// ✨ 核心过滤：检查当前题目的 ID 是否存在于错题集 map 中
 					if isWrong, exists := state.WrongSet[q.ID]; exists && isWrong {
 						tempList = append(tempList, q)
 					}
 				}
 			case "收藏练习":
 				for _, q := range state.Questions {
-					// ✨ 核心过滤：检查当前题目的 ID 是否存在于错题集 map 中
 					if isFav, exists := state.FavSet[q.ID]; exists && isFav {
 						tempList = append(tempList, q)
 					}
@@ -128,11 +108,10 @@ func showTypeSelection(w fyne.Window, state *AppState, practiceMode string) {
 				tempList = state.Questions
 			}
 
-			var filteredList []Question
+			var filteredList []core.Question
 
-			// 按题型分类
 			if typeStr == "全部题型" {
-				filteredList = make([]Question, len(tempList))
+				filteredList = make([]core.Question, len(tempList))
 				copy(filteredList, tempList)
 			} else {
 				for _, q := range tempList {
@@ -148,56 +127,46 @@ func showTypeSelection(w fyne.Window, state *AppState, practiceMode string) {
 				})
 			}
 
-			// 1. 保存【当前离开前】模式的进度
 			if state.Title != "" {
 				state.ModeIndices[state.Title] = state.Index
 			}
 
 			state.CurrentList = filteredList
 			state.Title = fmt.Sprintf("%s - %s", practiceMode, typeStr)
-			//state.Index = 0
 
 			if len(state.CurrentList) == 0 {
-				dialog.ShowInformation("提示", "该题型下没有题目", w)
+				core.ShowCustomInformation("提示", "该题型下没有题目", w)
 				return
 			}
 
-			// 4. 读取【目标模式】的历史进度
 			state.Index = state.ModeIndices[state.Title]
 
-			// 5. 安全越界检查（比如错题本里有些题被移除了，导致列表变短）
 			if state.Index >= len(state.CurrentList) {
 				state.Index = 0
-				// 列表为空时的防御
 				if len(state.CurrentList) > 0 {
 					state.Index = len(state.CurrentList) - 1
 				}
 			}
 
-			// 初始化大管家
 			if state.ModeRecords == nil {
 				state.ModeRecords = make(map[string]map[string]string)
 			}
-			// 确保当前模式的子 Map 存在
 			if state.ModeRecords[state.Title] == nil {
 				state.ModeRecords[state.Title] = make(map[string]string)
 			}
-
-			// 🔥 将快捷引用直接指向当前模式的子 Map
-			// 因为 Go 的 Map 是引用类型，之后所有的 state.PracticeRecords[q.ID] = "A"
-			// 都会自动、实时地写进 state.ModeRecords[state.CurrentMode] 里面！
+			state.PracticeRecordsMu.Lock()
 			state.PracticeRecords = state.ModeRecords[state.Title]
+			state.PracticeRecordsMu.Unlock()
 
-			showPractice(w, state, func(win fyne.Window, st *AppState) {
-				showTypeSelection(win, st, practiceMode)
+			ShowPractice(w, state, func(win fyne.Window, st *core.AppState) {
+				ShowTypeSelection(win, st, practiceMode, backToHome)
 			})
 		})
 
 		listVBox.Add(clickableRow)
 	}
 
-	// 5. 整体布局组装
-	pageBg := canvas.NewRectangle(hexColor("#f7f7f7"))
+	pageBg := canvas.NewRectangle(core.HexColor(core.SectionBgColor))
 
 	contentBox := container.NewVBox(
 		container.NewPadded(bankNameCard),
@@ -210,7 +179,9 @@ func showTypeSelection(w fyne.Window, state *AppState, practiceMode string) {
 		container.NewBorder(topBar, nil, nil, nil, contentBox),
 	)
 
-	mainLayout := container.NewBorder(getTitle(), nil, nil, nil, mainLayoutBox)
+	mainLayout := container.NewBorder(widgets.GetTitle(), nil, nil, nil, mainLayoutBox)
 
-	w.SetContent(mainLayout)
+	wBackground := canvas.NewRectangle(core.HexColor(core.PageBgColor))
+	wRootLayout := container.NewStack(wBackground, mainLayout)
+	w.SetContent(wRootLayout)
 }

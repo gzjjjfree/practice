@@ -1,6 +1,4 @@
-// 解析文件
-
-package main
+package parser
 
 import (
 	"bytes"
@@ -10,14 +8,17 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/shakinm/xlsReader/xls" // 旧版 .xls 专用库
-	"github.com/xuri/excelize/v2"      // 新版 .xlsx 专用库
+	"github.com/gzjjjfree/practice/core"
+	"github.com/shakinm/xlsReader/xls"
+	"github.com/xuri/excelize/v2"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 )
 
+// OptionMap maps option labels (A-I) to text.
 type OptionMap map[string]string
 
+// QuestionItem is an internal parsed question struct used for JSON serialization.
 type QuestionItem struct {
 	ID         int       `json:"id"`
 	Type       string    `json:"type"`
@@ -29,64 +30,144 @@ type QuestionItem struct {
 	Difficulty string    `json:"difficulty,omitempty"`
 }
 
+// BankData is the top-level container for a question bank.
 type BankData struct {
 	DisplayName string         `json:"displayName"`
 	StorageKey  string         `json:"storageKey"`
 	Questions   []QuestionItem `json:"questions"`
-	//QuestionTypes []string       `json:"questionTypes"`
 }
 
-// ==================== 数据清理区 ====================
+// ==================== Data Cleaning ====================
 
-func cleanXlsData(text string) string {
+// CleanXlsData removes whitespace and null bytes from parsed text.
+func CleanXlsData(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, "\x00", ""))
 }
 
-func cleanHeaderMatch(text string) string {
-	t := cleanXlsData(text)
+// CleanHeaderMatch normalizes header text for matching.
+func CleanHeaderMatch(text string) string {
+	t := CleanXlsData(text)
 	t = strings.ReplaceAll(t, " ", "")
-	t = strings.ReplaceAll(t, " ", "") // 去除全角空格
+	t = strings.ReplaceAll(t, "\u3000", "") // full-width space (U+3000)
 	t = strings.ReplaceAll(t, "\n", "")
 	t = strings.ReplaceAll(t, "\r", "")
 	return strings.ToLower(t)
 }
 
-// ==================== 核心分流引擎 ====================
+// stripLeadingNumber removes common leading question number formats.
+var leadingNumberRegexes []*regexp.Regexp
 
+func init() {
+	patterns := []string{
+		`^[0-9]+[\.、\)]`,
+		`^[（\(][0-9]+[）\)]`,
+		`^[\x{2460}-\x{24FF}]`,
+		`^[\x{3251}-\x{32BF}]`,
+		`^[一二三四五六七八九十]+`,
+		`^[IVXivx]+[\.、\)]`,
+	}
+	for _, pat := range patterns {
+		re := regexp.MustCompile(pat)
+		leadingNumberRegexes = append(leadingNumberRegexes, re)
+	}
+}
+
+func stripLeadingNumber(text string) string {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return t
+	}
+
+	for _, re := range leadingNumberRegexes {
+		if re.MatchString(t) {
+			t = re.ReplaceAllString(t, "")
+			return strings.TrimSpace(t)
+		}
+	}
+	return t
+}
+
+// batchStripLeadingNumbers strips leading numbers from consecutive questions of the same type.
+func batchStripLeadingNumbers(questions []QuestionItem, threshold int) {
+	if len(questions) == 0 || threshold < 2 {
+		return
+	}
+
+	typeIndexMap := make(map[string][]int)
+	for i, q := range questions {
+		typeIndexMap[q.Type] = append(typeIndexMap[q.Type], i)
+	}
+
+	for _, indices := range typeIndexMap {
+		if len(indices) < threshold {
+			continue
+		}
+
+		consecutiveStart := -1
+		consecutiveCount := 0
+
+		for w := 0; w < len(indices); w++ {
+			idx := indices[w]
+			stripped := stripLeadingNumber(questions[idx].Content)
+			if stripped != "" && stripped != questions[idx].Content {
+				if consecutiveStart == -1 {
+					consecutiveStart = w
+					consecutiveCount = 1
+				} else {
+					consecutiveCount++
+				}
+
+				if consecutiveCount >= threshold {
+					for k := consecutiveStart; k <= w; k++ {
+						questions[indices[k]].Content = stripLeadingNumber(questions[indices[k]].Content)
+					}
+				}
+			} else {
+				consecutiveStart = -1
+				consecutiveCount = 0
+			}
+		}
+
+		if consecutiveCount >= threshold {
+			for k := consecutiveStart; k < len(indices); k++ {
+				questions[indices[k]].Content = stripLeadingNumber(questions[indices[k]].Content)
+			}
+		}
+	}
+}
+
+// ==================== Core Parsing Engine ====================
+
+// ParseBytesToBank detects file format via magic bytes and dispatches to the appropriate parser.
 func ParseBytesToBank(fileBytes []byte, fileName string, storageKey string) (bank *BankData, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			fmt.Println("读取异常(崩溃拦截): %v", r)
-			err = fmt.Errorf("读取异常(崩溃拦截): %v", r)
+			fmt.Printf("[PANIC] parse error (caught): %v\n", r)
+			err = fmt.Errorf("parse error (caught): %v", r)
 		}
 	}()
 
-	// 🔥【核心绝杀】：放弃依赖后缀名！直接读取二进制文件头（Magic Bytes）
-	// ZIP 格式特征 (Excel 2007+ .xlsx)
 	isXLSX := bytes.HasPrefix(fileBytes, []byte{0x50, 0x4B, 0x03, 0x04}) || strings.HasSuffix(strings.ToLower(fileName), ".xlsx")
-	// 纯文本特征保底
 	isTXT := strings.HasSuffix(strings.ToLower(fileName), ".txt") && len(fileBytes) > 0
-
 	isJSON := strings.HasSuffix(strings.ToLower(fileName), ".json") && len(fileBytes) > 0
 
-	// ---------------- 1. XLSX 解析链路 ----------------
+	// XLSX parsing
 	if isXLSX {
 		fmt.Println("in isXLSX")
 		f, err := excelize.OpenReader(bytes.NewReader(fileBytes))
 		if err != nil {
-			fmt.Println(fmt.Errorf("读取异常(XLSX解码): %w", err))
-			return nil, fmt.Errorf("读取异常(XLSX解码): %w", err)
+			return nil, fmt.Errorf("XLSX decode error: %w", err)
 		}
 		defer f.Close()
 		return parseExcelFromOpenedFile(f, storageKey)
 	}
 
-	// ---------------- 3. TXT 解析链路 ----------------
+	// TXT parsing
 	if isTXT {
 		fmt.Println("in isTXT")
 		rawData, err := readTxtFileWithEncodingFix(fileBytes)
 		if err != nil {
-			return nil, fmt.Errorf("TXT 文件读取失败！")
+			return nil, fmt.Errorf("TXT file read failed")
 		}
 		return parseTxtContentDirect(rawData, storageKey)
 	}
@@ -95,27 +176,22 @@ func ParseBytesToBank(fileBytes []byte, fileName string, storageKey string) (ban
 		var parsedBank *BankData
 		err := json.Unmarshal(fileBytes, &parsedBank)
 		if err != nil {
-			return nil, fmt.Errorf("JSON 解析失败，文件可能已损坏或格式不匹配: %v", err)
+			return nil, fmt.Errorf("JSON parse failed, file may be corrupted or mismatched: %v", err)
 		}
 
 		if len(parsedBank.Questions) == 0 {
-			return nil, fmt.Errorf("该 JSON 文件未包含任何有效题目")
+			return nil, fmt.Errorf("this JSON file contains no valid questions")
 		}
 
-		// 🔥 关键细节：强制覆盖 DisplayName 和 StorageKey！
-		// 因为用户可能是把别人导出的 JSON 导入自己电脑，或者重命名了文件。
-		// 我们必须使用当前读取引擎新生成的 fileName 和 storageKey，防止本地缓存主键冲突。
-		parsedBank.DisplayName = fileName
+		parsedBank.DisplayName = ExtractFileName(storageKey)
 		parsedBank.StorageKey = storageKey
-
-		// 直接返回这个被完美复原的 BankData
 		return parsedBank, nil
 	}
 
-	return nil, fmt.Errorf("读取异常：不支持的文件格式（未能从二进制头识别出 xls/xlsx 特征）")
+	return nil, fmt.Errorf("unsupported file format (could not recognize xls/xlsx magic bytes)")
 }
 
-// ==================== 智能表头搜索 ====================
+// ==================== Smart Header Search ====================
 
 func parseExcelHeaders(rows [][]string) map[string]int {
 	headers := map[string]int{
@@ -153,7 +229,7 @@ func parseExcelHeaders(rows [][]string) map[string]int {
 		hasNumberKey := false
 
 		for _, cell := range row {
-			cellText := cleanHeaderMatch(cell)
+			cellText := CleanHeaderMatch(cell)
 			if cellText == "" {
 				continue
 			}
@@ -197,7 +273,7 @@ func parseExcelHeaders(rows [][]string) map[string]int {
 
 func findColumnIndex(row []string, keywords []string) int {
 	for idx, cell := range row {
-		cellText := cleanHeaderMatch(cell)
+		cellText := CleanHeaderMatch(cell)
 		for _, k := range keywords {
 			if cellText == k {
 				return idx
@@ -205,7 +281,7 @@ func findColumnIndex(row []string, keywords []string) int {
 		}
 	}
 	for idx, cell := range row {
-		cellText := cleanHeaderMatch(cell)
+		cellText := CleanHeaderMatch(cell)
 		for _, k := range keywords {
 			if strings.Contains(cellText, k) {
 				return idx
@@ -215,7 +291,7 @@ func findColumnIndex(row []string, keywords []string) int {
 	return -1
 }
 
-// ==================== XLSX 及 TXT 子解析器 ====================
+// ==================== XLSX and TXT Sub-Parsers ====================
 
 func parseExcelFromOpenedFile(f *excelize.File, storageKey string) (*BankData, error) {
 	bank := &BankData{
@@ -297,15 +373,16 @@ func parseExcelFromOpenedFile(f *excelize.File, storageKey string) (*BankData, e
 	}
 
 	if len(bank.Questions) == 0 {
-		return nil, fmt.Errorf("未能从 XLSX 文件中解析出有效题目")
+		return nil, fmt.Errorf("no valid questions parsed from XLSX file")
 	}
 
+	batchStripLeadingNumbers(bank.Questions, 3)
+
 	bank.StorageKey = storageKey
-	bank.DisplayName = extractFileName(storageKey)
+	bank.DisplayName = ExtractFileName(storageKey)
 	return bank, nil
 }
 
-// 解析 TXT 文件
 func parseTxtContentDirect(content string, storageKey string) (*BankData, error) {
 	content = strings.TrimPrefix(content, "\ufeff")
 	bank := &BankData{Questions: []QuestionItem{}}
@@ -316,19 +393,10 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 	idCounter := 1
 
 	questionReg := regexp.MustCompile(`^(\d+)\s*[\.、](.*)`)
-
-	// ✨ 修复 1：彻底移除 (?=...) 断言！改为仅寻找选项的前缀标识（如 "A."、" B、"）
 	optionsReg := regexp.MustCompile(`(?:^|\s+)([A-I])[\.、]`)
-
 	ansReg := regexp.MustCompile(`[（(]\s*([A-I√✓xX✗×对错])\s*[）)]`)
-
-	// ✨ 修复 2：填空题正则的 (?=\s+) 也去掉了，后面用纯代码替代判断，防止二次崩溃
 	blankReg := regexp.MustCompile(`\s+([\x{4e00}-\x{9fa5}a-zA-Z0-9]+)`)
-
 	endNumReg := regexp.MustCompile(`(\d+[\d\-\.~/]*\d*)$`)
-
-	// ✨ 新增：专门匹配形如 "( 答案 )" 或 "（\n答案 ）" 的填空题
-	// 特征：左括号 + 至少一个空白符 + 答案内容 + 至少一个空白符 + 右括号
 	parenBlankReg := regexp.MustCompile(`[（(]\s+([^（()）]+?)\s+[）)]`)
 
 	for idx, line := range lines {
@@ -389,17 +457,13 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 				var ansList []string
 				newContent := qContent
 
-				// ✨ 优先匹配：适配 "( 答案 )" 或 "(\n答案 )" 格式
 				parenMatches := parenBlankReg.FindAllStringSubmatch(qContent, -1)
 
 				if len(parenMatches) > 0 {
 					for _, m := range parenMatches {
-						fullMatch := m[0]                  // 完整的匹配文本，例如 "( \n76~84 )"
-						ansText := strings.TrimSpace(m[1]) // 提取出的纯答案，例如 "76~84"
-
+						fullMatch := m[0]
+						ansText := strings.TrimSpace(m[1])
 						ansList = append(ansList, ansText)
-
-						// 将原文本中的括号及答案替换为规范的填空横线
 						newContent = strings.Replace(newContent, fullMatch, "( ______ )", 1)
 					}
 
@@ -409,7 +473,6 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 					currentQuestion.Answer = ansFinal
 
 				} else {
-					// 兜底逻辑：如果不是带空格的括号格式，继续使用原来的纯空格匹配法
 					matches := blankReg.FindAllStringSubmatchIndex(qContent, -1)
 					for _, m := range matches {
 						wordEnd := m[3]
@@ -438,18 +501,17 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 				}
 			}
 		} else if currentType == "单选题" && currentQuestion != nil {
-			// ✨ 修复 1：利用 Index 截取法完美实现多选项解析，彻底绕过正则断言限制
 			matches := optionsReg.FindAllStringSubmatchIndex(line, -1)
 			if len(matches) > 0 {
 				for i, match := range matches {
-					optLetter := line[match[2]:match[3]] // 获取当前的字母 A-I
+					optLetter := line[match[2]:match[3]]
 
-					startIdx := match[1] // 当前选项内容开始的位置
+					startIdx := match[1]
 					var endIdx int
 					if i+1 < len(matches) {
-						endIdx = matches[i+1][0] // 提取到下一个选项字母的前面为止
+						endIdx = matches[i+1][0]
 					} else {
-						endIdx = len(line) // 如果是最后一个选项，直达行尾
+						endIdx = len(line)
 					}
 
 					optContent := strings.TrimSpace(line[startIdx:endIdx])
@@ -475,15 +537,17 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 		bank.Questions = append(bank.Questions, *currentQuestion)
 	}
 	if len(bank.Questions) == 0 {
-		return nil, fmt.Errorf("未能解析出符合规范的TXT题目")
+		return nil, fmt.Errorf("no valid TXT questions parsed")
 	}
 
+	batchStripLeadingNumbers(bank.Questions, 3)
+
 	bank.StorageKey = storageKey
-	bank.DisplayName = extractFileName(storageKey)
+	bank.DisplayName = ExtractFileName(storageKey)
 	return bank, nil
 }
 
-func getFileExtension(fileName string) string {
+func GetFileExtension(fileName string) string {
 	parts := strings.Split(fileName, ".")
 	if len(parts) > 1 {
 		return parts[len(parts)-1]
@@ -491,15 +555,15 @@ func getFileExtension(fileName string) string {
 	return ""
 }
 
-func extractFileName(fullName string) string {
+func ExtractFileName(fullName string) string {
 	reg := regexp.MustCompile(`^(xlsData|xlsxData|txtData|txtsData|jsonData)_`)
 	res := reg.ReplaceAllString(fullName, "")
 	regEnd := regexp.MustCompile(`\.(xls|xlsx|txt|txts|json)(_\d+)?$`)
 	return regEnd.ReplaceAllString(res, "")
 }
 
-// 判断字节流是否为 UTF-8 编码
-func isUTF8(data []byte) bool {
+// IsUTF8 checks whether the given byte slice is valid UTF-8.
+func IsUTF8(data []byte) bool {
 	i := 0
 	for i < len(data) {
 		if data[i] < 0x80 {
@@ -529,32 +593,26 @@ func isUTF8(data []byte) bool {
 	return true
 }
 
-// ✨ 核心函数：读取 TXT 路径并自动修复 GBK 乱码
 func readTxtFileWithEncodingFix(rawBytes []byte) (string, error) {
-
-	// 2. 如果本身就是 UTF-8 编码，直接转换返回，不做额外处理
-	if isUTF8(rawBytes) {
+	if IsUTF8(rawBytes) {
 		return string(rawBytes), nil
 	}
 
-	// 3. 🔥 如果不是 UTF-8，则判定为 GBK，启用硬核解码器将其转换为 UTF-8
 	reader := transform.NewReader(bytes.NewReader(rawBytes), simplifiedchinese.GBK.NewDecoder())
 	utf8Bytes, err := io.ReadAll(reader)
 	if err != nil {
-		// 如果解码失败，作为兜底屏障，尝试使用另一种国标编码 GB18030
 		reader2 := transform.NewReader(bytes.NewReader(rawBytes), simplifiedchinese.GB18030.NewDecoder())
 		utf8Bytes, err = io.ReadAll(reader2)
 		if err != nil {
-			return string(rawBytes), err // 实在不行返回原字符串
+			return string(rawBytes), err
 		}
 	}
 
 	return string(utf8Bytes), nil
 }
 
-// 将 xls 字节流直接转换为 xlsx 字节流
+// ConvertXlsToXlsxBytes converts legacy .xls bytes to .xlsx bytes.
 func ConvertXlsToXlsxBytes(xlsBytes []byte) ([]byte, error) {
-	// 使用更健壮的读取器
 	file, err := xls.OpenReader(bytes.NewReader(xlsBytes))
 	if err != nil {
 		return nil, err
@@ -566,30 +624,79 @@ func ConvertXlsToXlsxBytes(xlsBytes []byte) ([]byte, error) {
 	for _, sheet := range file.GetSheets() {
 		xlsxFile.NewSheet(sheet.GetName())
 
-		// 循环所有行
 		for i := 0; i < sheet.GetNumberRows(); i++ {
 			row, err := sheet.GetRow(i)
 			if err != nil {
 				continue
 			}
 
-			// 获取这一行所有的列对象
 			cols := row.GetCols()
 			for j := 0; j < len(cols); j++ {
-				// 获取特定列的值
 				cell, err := row.GetCol(j)
 				if err != nil {
 					continue
 				}
 
-				// 写入 xlsx
 				pos, _ := excelize.CoordinatesToCellName(j+1, i+1)
 				xlsxFile.SetCellValue(sheet.GetName(), pos, cell.GetString())
 			}
 		}
 	}
 
-	// 将 xlsx 写入到字节缓存
 	buf, err := xlsxFile.WriteToBuffer()
 	return buf.Bytes(), err
+}
+
+// SyncQuestionsToState converts parsed BankData into the in-memory Question slice inside AppState.
+func SyncQuestionsToState(state *core.AppState, bankData *BankData) {
+	state.Questions = make([]core.Question, len(bankData.Questions))
+	for idx, srcQ := range bankData.Questions {
+		var convertedOpts []core.Option
+		for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+			if srcQ.Options[k] != "" {
+				convertedOpts = append(convertedOpts, core.Option{Label: k, Text: srcQ.Options[k]})
+			}
+		}
+		var answers []string
+		cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(srcQ.Answer)
+		for _, char := range cleanAns {
+			answers = append(answers, string(char))
+		}
+		if len(answers) == 0 && srcQ.Answer != "" {
+			answers = append(answers, srcQ.Answer)
+		}
+
+		state.Questions[idx] = core.Question{
+			ID:         fmt.Sprintf("%d", srcQ.ID),
+			Type:       srcQ.Type,
+			Content:    srcQ.Content,
+			Options:    convertedOpts,
+			Answers:    answers,
+			Difficulty: srcQ.Difficulty,
+		}
+	}
+
+	if state.ModeIndices == nil {
+		state.ModeIndices = make(map[string]int)
+	}
+}
+
+// CalculateCurrentModeStats counts correct/wrong answers from PracticeRecords for the current mode.
+func CalculateCurrentModeStats(state *core.AppState) (correctCount int, wrongCount int) {
+	state.PracticeRecordsMu.Lock()
+	defer state.PracticeRecordsMu.Unlock()
+
+	for _, q := range state.CurrentList {
+		historyAns, exists := state.PracticeRecords[q.ID]
+		if !exists || historyAns == "null" || historyAns == "" {
+			continue
+		}
+
+		if core.IsAnswerCorrect(historyAns, q) {
+			correctCount++
+		} else {
+			wrongCount++
+		}
+	}
+	return correctCount, wrongCount
 }
