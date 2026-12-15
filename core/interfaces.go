@@ -13,8 +13,8 @@ type APIClientInterface interface {
 	Logout() error
 	RefreshToken(refreshToken string) (*network.RefreshData, error)
 	FetchBankList() ([]network.ServerBankItem, error)
-	DownloadBank(bankID int) (*parser.BankData, error)
-	DownloadServerBankForExam(bankID int) (*parser.BankData, error)
+	DownloadBank(bankID int) (*network.ServerBankData, error)
+	DownloadServerBankForExam(bankID int) (*network.ServerBankData, error)
 	UploadWrongSet(wrongQuestions []network.WrongQuestionItem) error
 	CreateExamSession(examTemplateID int) (*network.ExamSessionData, error)
 	SubmitExam(examSessionID string, answers map[string]string) (*network.ExamResult, error)
@@ -41,7 +41,7 @@ type APIClientInterface interface {
 	CreateQuestion(bankID int, req network.CreateQuestionReq) (int, error)
 	UpdateQuestion(bankID int, questionID int, req network.CreateQuestionReq) error
 	DeleteQuestion(bankID int, questionID int) error
-	BatchImportQuestions(req network.BatchImportQuestionsReq) (*network.ImportBankData, error)
+	BatchImportQuestions(req network.BatchImportQuestionsReq) (*network.ImportResult, error)
 	FetchTemplates(limit, offset int) ([]network.TemplateItem, int, error)
 	GetTemplateDetail(templateID int) (*network.TemplateDetailItem, error)
 	UpdateTemplate(templateID int, req network.TemplateUpdateReq) error
@@ -50,8 +50,11 @@ type APIClientInterface interface {
 	ExportResults(templateID, examID int, format string) ([]network.ExportResultItem, error)
 	LoadLoginLogs(limit, offset int) ([]network.LoginLogItem, int, error)
 	PauseExam(req network.PauseExamReq) (*network.PauseResumeData, error)
-	ResumeExam(req network.PauseResumeData) (*network.PauseResumeData, error)
+	ResumeExam(req network.PauseExamReq) (*network.PauseResumeData, error)
 	GetExamResult(sessionID string) (*network.ExamDetailResult, error)
+	FetchBanksByOwner(owner, bankName string, limit, offset int) ([]network.BankItem, int, error)
+	DownloadBankDetail(bankID int) (*parser.BankData, error)
+	PushBank(req network.PushBankReq) (*network.PushBankData, error)
 }
 
 // TokenStorageInterface 定义 Token 存储接口，支持依赖注入与单元测试 Mock

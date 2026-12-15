@@ -68,41 +68,45 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 	bankNameBg.StrokeWidth = core.StrokeThin
 	bankNameCard := container.NewStack(bankNameBg, container.NewPadded(bankNameText))
 
-	btnEditBankName := customElements.CreateButton(
-		"修改题库名", 120, 35,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.ColorSelectedBorder),
-		core.HexColor(core.ColorSelectedBorder),
-		1.5, 16,
-		true, false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		func() {
-			ShowEditBankNameDialog(w, state, func() {
-				ShowTypeSelection(w, state, practiceMode, backToHome)
-			})
-		},
-	)
+	// 【题库操作按钮】仅在「修正题目」模式下显示，其它练习模式不展示
+	var bankActionRow fyne.CanvasObject
+	if practiceMode == "修正题目" {
+		btnEditBankName := customElements.CreateButton(
+			"修改题库名", 120, 35,
+			core.HexColor(core.TextPrimaryColor),
+			core.HexColor(core.ColorSelectedBorder),
+			core.HexColor(core.ColorSelectedBorder),
+			1.5, 16,
+			true, false,
+			fyne.TextAlignCenter,
+			fyne.TextWrapOff,
+			fyne.TextTruncateOff,
+			func() {
+				ShowEditBankNameDialog(w, state, func() {
+					ShowTypeSelection(w, state, practiceMode, backToHome)
+				})
+			},
+		)
 
-	btnAddBank := customElements.CreateButton(
-		"新增题库", 120, 35,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1.5, 16,
-		true, false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		func() {
-			ShowAddNewBankDialog(w, state, func() {
-				ShowTypeSelection(w, state, practiceMode, backToHome)
-			})
-		},
-	)
+		btnAddBank := customElements.CreateButton(
+			"新增题库", 120, 35,
+			core.HexColor(core.TextPrimaryColor),
+			core.HexColor(core.BtnPrimaryBg),
+			core.HexColor(core.BtnPrimaryBg),
+			1.5, 16,
+			true, false,
+			fyne.TextAlignCenter,
+			fyne.TextWrapOff,
+			fyne.TextTruncateOff,
+			func() {
+				ShowAddNewBankDialog(w, state, func() {
+					ShowTypeSelection(w, state, practiceMode, backToHome)
+				})
+			},
+		)
 
-	bankActionRow := container.NewCenter(container.NewHBox(btnEditBankName, container.NewGridWrap(fyne.NewSize(15, 1)), btnAddBank))
+		bankActionRow = container.NewCenter(container.NewHBox(btnEditBankName, container.NewGridWrap(fyne.NewSize(15, 1)), btnAddBank))
+	}
 
 	typeSet := make(map[string]bool)
 	for _, q := range state.Questions {
@@ -251,11 +255,15 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 
 	// 💡 核心改动：将 contentBox 改为 Border 布局
 	// 顶部放 bankNameCard 和 分割线，Center 位置放 noShadowScrollWrapper（自动向下填充撑满）
-	topHeader := container.NewVBox(
+	topHeaderItems := []fyne.CanvasObject{
 		container.NewPadded(bankNameCard),
-		container.NewPadded(bankActionRow),
-		widget.NewSeparator(),
-	)
+	}
+	if bankActionRow != nil {
+		topHeaderItems = append(topHeaderItems, container.NewPadded(bankActionRow))
+	}
+	topHeaderItems = append(topHeaderItems, widget.NewSeparator())
+
+	topHeader := container.NewVBox(topHeaderItems...)
 
 	contentBox := container.NewBorder(
 		topHeader, // Top: 放置卡片和分割线

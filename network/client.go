@@ -43,7 +43,7 @@ func NewAPIClient() *APIClient {
 			Timeout:   15 * time.Second, // 15s request timeout per optimization requirement
 		},
 		token:    "",
-		cache:    newLRUCache(200, 60*time.Second), // LRU cache capacity 200, TTL 60s
+		cache:    newLRUCache(300, 90*time.Second), // LRU cache capacity 300, TTL 90s (扩展缓存范围后增加容量)
 		inFlight: make(map[string]*inFlightCall),
 	}
 }

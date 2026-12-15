@@ -114,7 +114,7 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 		}
 		metaLeftStr := fmt.Sprintf("第 %d/%d 题  %s（每题 %g 分）", state.Index+1, len(state.CurrentList), q.Type, score)
 		metaLeft := canvas.NewText(metaLeftStr, core.HexColor(core.TextMutedColor))
-		metaLeft.TextSize = 13
+		metaLeft.TextSize = core.FontSizeSmallest
 
 		answeredCount := 0
 		for _, qItem := range state.CurrentList {

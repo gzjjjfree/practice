@@ -38,6 +38,22 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 	// 6.2.1 区分读写缓存策略：题库/模板等静态数据可缓存，用户信息/考试等动态数据不缓存
 	shouldCache := method == "GET" && (strings.Contains(endpoint, "/banks") || strings.Contains(endpoint, "/templates"))
+	
+	// 扩展缓存范围：用户列表、考试列表等动态数据也缓存（短 TTL）
+	if method == "GET" {
+		// 用户列表相关端点
+		if strings.Contains(endpoint, "/users") || strings.Contains(endpoint, "/admins") {
+			shouldCache = true
+		}
+		// 我的考试列表
+		if strings.Contains(endpoint, "/my-exams") && !strings.Contains(endpoint, "/start") && !strings.Contains(endpoint, "/submit") {
+			shouldCache = true
+		}
+		// 登录日志
+		if strings.Contains(endpoint, "/login-logs") {
+			shouldCache = true
+		}
+	}
 
 	if shouldCache {
 		if cached, ok := c.cache.get(cacheKey); ok {
