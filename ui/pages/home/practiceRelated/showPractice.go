@@ -1,9 +1,11 @@
 package practiceRelated
 
 import (
+	"context"
 	"fmt"
 	"image/color"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -16,6 +18,64 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/storageRelated"
 )
+
+// removeQuestionFromList 从当前练习列表中移除指定题目，并根据模式执行对应的持久化操作。
+// mode 取值："修正题目"（从题库永久删除并写盘）、"错题练习"（移出错题集）、"收藏练习"（移出收藏集）。
+// 返回 true 表示已处理删除；false 表示当前模式不支持删除本题（调用方仅需刷新 UI）。
+func removeQuestionFromList(state *core.AppState, qID string, mode string) bool {
+	switch mode {
+	case "修正题目":
+		// 修正题目模式：从 state.Questions 和 state.CurrentList 中删除，并保存到磁盘
+		var newQuestions []core.Question
+		for _, qq := range state.Questions {
+			if qq.ID != qID {
+				newQuestions = append(newQuestions, qq)
+			}
+		}
+		state.Questions = newQuestions
+
+		removeFromCurrentList(state, qID)
+
+		if err := SyncStateToDisk(state); err != nil {
+			customElements.ShowCustomInformation("错误", fmt.Sprintf("删除失败: %v", err), state.Window)
+			return true
+		}
+		customElements.ShowCustomInformation("成功", "本题已从题库中永久删除", state.Window)
+		return true
+	case "错题练习":
+		// 错题练习模式：从 WrongSet 中删除，并从 CurrentList 中移除
+		delete(state.WrongSet, qID)
+		storageRelated.SaveWrongSetToLocal(state)
+		removeFromCurrentList(state, qID)
+		return true
+	case "收藏练习":
+		// 收藏练习模式：从 FavSet 中删除，并从 CurrentList 中移除
+		delete(state.FavSet, qID)
+		storageRelated.SaveFavSetToDisk(state)
+		removeFromCurrentList(state, qID)
+		return true
+	default:
+		return false
+	}
+}
+
+// removeFromCurrentList 从 state.CurrentList 中移除指定 ID 的题目，并修正越界的当前索引。
+func removeFromCurrentList(state *core.AppState, qID string) {
+	var newList []core.Question
+	for _, qq := range state.CurrentList {
+		if qq.ID != qID {
+			newList = append(newList, qq)
+		}
+	}
+	state.CurrentList = newList
+
+	if state.Index >= len(state.CurrentList) {
+		state.Index = len(state.CurrentList) - 1
+		if state.Index < 0 {
+			state.Index = 0
+		}
+	}
+}
 
 // ShowPractice 渲染主要的练习/考试页面 UI。
 // 这是用户进行题目练习的核心页面，支持顺序练习、随机练习、错题练习、收藏练习等多种模式。
@@ -36,6 +96,58 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 	var cachedStemQID string                      // 缓存题干的题目 ID
 	var cachedStemBox *fyne.Container             // 缓存的题干容器，防止同题刷新时跳动
 
+	// ========== 自动跳转调度（context 取消机制）==========
+	// 替代原先的 "time.Sleep + AnswerGenCounter 代际比对" 方案：
+	// 每次答对后启动一个「可取消」的延时任务；若期间用户手动切题、滑动翻页或再次答题，
+	// 旧任务会被立即取消（ctx.Done 返回 context.Canceled），从根本上消除
+	// 「多个 goroutine 并发修改 state.Index」以及「代际比对与实际状态不一致」的竞态。
+	var autoAdvanceMu sync.Mutex
+	var autoAdvanceCancel context.CancelFunc
+
+	// cancelAutoAdvance 取消当前待执行的自动跳转任务（幂等，可重复调用）。
+	cancelAutoAdvance := func() {
+		autoAdvanceMu.Lock()
+		if autoAdvanceCancel != nil {
+			autoAdvanceCancel()
+			autoAdvanceCancel = nil
+		}
+		autoAdvanceMu.Unlock()
+	}
+
+	// scheduleAutoAdvance 在 delay 毫秒后自动跳转到下一题；重复调用时旧任务会被取消。
+	scheduleAutoAdvance := func(delay time.Duration) {
+		cancelAutoAdvance()
+
+		ctx, cancel := context.WithTimeout(context.Background(), delay)
+		autoAdvanceMu.Lock()
+		autoAdvanceCancel = cancel
+		autoAdvanceMu.Unlock()
+
+		go func() {
+			defer cancel()
+
+			<-ctx.Done()
+			if ctx.Err() != nil {
+				// 任务已被取消：用户在此期间手动切题或再次答题，放弃本次自动跳转
+				return
+			}
+
+			state.PracticeRecordsMu.Lock()
+			shouldAdvance := state.Index < len(state.CurrentList)-1
+			if shouldAdvance {
+				state.Index++
+			}
+			state.PracticeRecordsMu.Unlock()
+
+			if shouldAdvance {
+				storageRelated.SavePracticeProgress(state)
+			}
+			fyne.Do(func() {
+				refreshPracticeUI()
+			})
+		}()
+	}
+
 	// ========== 页面布局结构 ==========
 	// 页面分为上、中、下三个区域：顶部导航、中间题目内容、底部统计和操作
 	topShell := container.NewStack()
@@ -51,6 +163,7 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 	touchArea := customElements.NewTouchInterceptor(centerShell, centerScroll,
 		// 左滑（向左滑动）：进入下一题
 		func() {
+			cancelAutoAdvance() // 手动切题前取消待执行的自动跳转，避免竞态
 			if state.Index > 0 {
 				state.Index--
 				storageRelated.SavePracticeProgress(state)
@@ -59,6 +172,7 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		},
 		// 右滑（向右滑动）：进入上一题
 		func() {
+			cancelAutoAdvance() // 手动切题前取消待执行的自动跳转，避免竞态
 			if state.Index < len(state.CurrentList)-1 {
 				state.Index++
 				storageRelated.SavePracticeProgress(state)
@@ -519,35 +633,12 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 							if isCorrectAnswer {
 								singleCorrectClicked[optIndex] = true
 
-								state.PracticeRecordsMu.Lock()
-								currentGen := state.AnswerGenCounter + 1
-								state.AnswerGenCounter = currentGen
-								state.PracticeRecordsMu.Unlock()
-
 								fyne.Do(func() {
 									refreshPracticeUI()
 								})
 
-								go func(gen int) {
-									time.Sleep(time.Duration(core.SingleCorrectDelay) * time.Millisecond)
-									state.PracticeRecordsMu.Lock()
-									skip := gen != state.AnswerGenCounter
-									shouldAdvance := false
-									if !skip && state.Index < len(state.CurrentList)-1 {
-										state.Index++
-										shouldAdvance = true
-									}
-									state.PracticeRecordsMu.Unlock()
-
-									if !skip {
-										if shouldAdvance {
-											storageRelated.SavePracticeProgress(state)
-										}
-										fyne.Do(func() {
-											refreshPracticeUI()
-										})
-									}
-								}(currentGen)
+								// 延迟自动跳转：由 context 取消机制保证同一时刻只有一个待执行任务
+								scheduleAutoAdvance(core.SingleCorrectDelay)
 							} else {
 								singleWrongClicked[optIndex] = true
 								for _, correctLetter := range q.Answers {
@@ -584,9 +675,9 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			fyne.TextWrapOff,     // 👈 不换行
 			fyne.TextTruncateOff, // 👈 不换行（截断）
 			func() {
+				cancelAutoAdvance() // 取消待执行的自动跳转，避免与手动切题竞态
 				state.PracticeRecordsMu.Lock() // 加锁
 				if state.Index > 0 {
-					state.AnswerGenCounter++
 					state.Index--
 					state.PracticeRecordsMu.Unlock() // 解锁
 					storageRelated.SavePracticeProgress(state)
@@ -607,9 +698,9 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			fyne.TextWrapOff,     // 👈 不换行
 			fyne.TextTruncateOff, // 👈 不换行（截断）
 			func() {
+				cancelAutoAdvance() // 取消待执行的自动跳转，避免与手动切题竞态
 				state.PracticeRecordsMu.Lock() // 加锁
 				if state.Index < len(state.CurrentList)-1 {
-					state.AnswerGenCounter++
 					state.Index++
 					state.PracticeRecordsMu.Unlock() // 解锁
 					storageRelated.SavePracticeProgress(state)
@@ -649,35 +740,8 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 					refreshPracticeUI()
 				})
 				if isAllCorrect {
-					// 1. 获取并递增生成号（加锁）
-					state.PracticeRecordsMu.Lock()
-					currentGen := state.AnswerGenCounter + 1
-					state.AnswerGenCounter = currentGen
-					state.PracticeRecordsMu.Unlock()
-
-					go func(gen int) {
-						time.Sleep(time.Duration(core.MultiCorrectDelay) * time.Millisecond)
-
-						state.PracticeRecordsMu.Lock()
-						// 2. 校验生成号是否匹配（若用户在这期间点了上下题，此处会被置为 true）
-						skip := gen != state.AnswerGenCounter
-						shouldAdvance := false
-						if !skip && state.Index < len(state.CurrentList)-1 {
-							state.Index++
-							shouldAdvance = true
-						}
-						state.PracticeRecordsMu.Unlock()
-
-						// 3. 只有未被跳过才刷新 UI
-						if !skip {
-							if shouldAdvance {
-								storageRelated.SavePracticeProgress(state)
-							}
-							fyne.Do(func() {
-								refreshPracticeUI()
-							})
-						}
-					}(currentGen) // 将 currentGen 传入闭包
+					// 延迟自动跳转：由 context 取消机制保证同一时刻只有一个待执行任务
+					scheduleAutoAdvance(core.MultiCorrectDelay)
 				}
 			})
 
@@ -737,7 +801,13 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			fyne.TextAlignCenter, // 👈 居中对齐
 			fyne.TextWrapOff,     // 👈 不换行
 			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() { ShowQuestionModal(w, state, refreshPracticeUI) },
+			func() {
+				cancelAutoAdvance() // 打开题号导航前取消待执行的自动跳转
+				ShowQuestionModal(w, state, func() {
+					cancelAutoAdvance() // 通过弹窗跳题后取消自动跳转，避免竞态
+					refreshPracticeUI()
+				})
+			},
 		)
 
 		gap := canvas.NewRectangle(color.Transparent)
@@ -789,76 +859,17 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 						if confirm {
 							q := state.CurrentList[state.Index] // 获取当前题目
 
-							if strings.Contains(state.Title, "修正题目") {
-								// 修正题目模式：从 state.Questions 和 state.CurrentList 中删除，并保存到磁盘
-								var newQuestions []core.Question
-								for _, qq := range state.Questions {
-									if qq.ID != q.ID {
-										newQuestions = append(newQuestions, qq)
-									}
-								}
-								state.Questions = newQuestions
+							mode := ""
+							switch {
+							case strings.Contains(state.Title, "修正题目"):
+								mode = "修正题目"
+							case strings.Contains(state.Title, "错题练习"):
+								mode = "错题练习"
+							case strings.Contains(state.Title, "收藏练习"):
+								mode = "收藏练习"
+							}
 
-								var newList []core.Question
-								for _, qq := range state.CurrentList {
-									if qq.ID != q.ID {
-										newList = append(newList, qq)
-									}
-								}
-								state.CurrentList = newList
-
-								if state.Index >= len(state.CurrentList) {
-									state.Index = len(state.CurrentList) - 1
-									if state.Index < 0 {
-										state.Index = 0
-									}
-								}
-
-								if err := SyncStateToDisk(state); err != nil {
-									customElements.ShowCustomInformation("错误", fmt.Sprintf("删除失败: %v", err), w)
-								} else {
-									customElements.ShowCustomInformation("成功", "本题已从题库中永久删除", w)
-									refreshPracticeUI()
-								}
-							} else if strings.Contains(state.Title, "错题练习") {
-								// 错题练习模式：从 WrongSet 中删除，并从 CurrentList 中移除
-								delete(state.WrongSet, q.ID)
-								storageRelated.SaveWrongSetToLocal(state)
-
-								var newList []core.Question
-								for _, qq := range state.CurrentList {
-									if qq.ID != q.ID {
-										newList = append(newList, qq)
-									}
-								}
-								state.CurrentList = newList
-
-								if state.Index >= len(state.CurrentList) {
-									state.Index = len(state.CurrentList) - 1
-									if state.Index < 0 {
-										state.Index = 0
-									}
-								}
-								refreshPracticeUI()
-							} else if strings.Contains(state.Title, "收藏练习") {
-								// 收藏练习模式：从 FavSet 中删除，并从 CurrentList 中移除
-								delete(state.FavSet, q.ID)
-								storageRelated.SaveFavSetToDisk(state)
-
-								var newList []core.Question
-								for _, qq := range state.CurrentList {
-									if qq.ID != q.ID {
-										newList = append(newList, qq)
-									}
-								}
-								state.CurrentList = newList
-
-								if state.Index >= len(state.CurrentList) {
-									state.Index = len(state.CurrentList) - 1
-									if state.Index < 0 {
-										state.Index = 0
-									}
-								}
+							if removeQuestionFromList(state, q.ID, mode) {
 								refreshPracticeUI()
 							} else {
 								// 其他情况，刷新 UI
