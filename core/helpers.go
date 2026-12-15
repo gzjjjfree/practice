@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"image/color"
 	"sort"
@@ -67,17 +68,14 @@ type AppState struct {
 	ActiveSearchTimer *time.Timer
 	SearchGeneration  int // 每次输入递增，timer 回调检查是否匹配当前代
 
-	// ✨ 自动推进生成计数器，防止快速答题产生多个并发自动跳转
-	AnswerGenCounter int // 每次用户手动答题递增；goroutine 回调比对当前 generation
-
 	// ======= 用户认证相关字段 =======
-	IsLoggedIn   bool                  // 是否已登录
-	Role         string                // 用户角色 ("superadmin"/"admin"/"user")
-	IsAdmin      bool                  // 是否为管理员（admin 或 superadmin）
-	Token        string                // JWT token
-	Username     string                // 用户名
-	APIClient    *network.APIClient    // API客户端
-	TokenStorage *network.TokenStorage // Token存储
+	IsLoggedIn   bool                 // 是否已登录
+	Role         string               // 用户角色 ("superadmin"/"admin"/"user")
+	IsAdmin      bool                 // 是否为管理员（admin 或 superadmin）
+	Token        string               // JWT token
+	Username     string               // 用户名
+	APIClient    APIClientInterface   // API客户端接口（支持依赖注入与 Mock 测试）
+	TokenStorage TokenStorageInterface // Token存储接口（支持依赖注入与 Mock 测试）
 
 	// ======= 服务器题库相关字段 =======
 	ServerBanks       []network.ServerBankItem // 服务器题库列表
@@ -103,6 +101,7 @@ type AppState struct {
 }
 
 // NewAppState creates a fully-initialized AppState with all maps/slices ready to use.
+// It initializes default APIClient and TokenStorage implementations.
 func NewAppState() *AppState {
 	return &AppState{
 		UserAnswers:         make(map[string][]string),
@@ -115,6 +114,27 @@ func NewAppState() *AppState {
 		ExamAnswers:         make(map[string]string),
 		SelectedUserIDs:     make(map[int]bool),
 		SelectedQuestionIDs: make(map[string]bool),
+		APIClient:           network.NewAPIClient(),
+		TokenStorage:        network.NewTokenStorage(),
+	}
+}
+
+// NewAppStateWithDeps creates an AppState with injected dependencies for testing.
+// This allows passing mock implementations of APIClientInterface and TokenStorageInterface.
+func NewAppStateWithDeps(apiClient APIClientInterface, tokenStorage TokenStorageInterface) *AppState {
+	return &AppState{
+		UserAnswers:         make(map[string][]string),
+		Submitted:           make(map[string]bool),
+		ModeRecords:         make(map[string]map[string]string),
+		PracticeRecords:     make(map[string]string),
+		WrongSet:            make(map[string]bool),
+		FavSet:              make(map[string]bool),
+		ModeIndices:         make(map[string]int),
+		ExamAnswers:         make(map[string]string),
+		SelectedUserIDs:     make(map[int]bool),
+		SelectedQuestionIDs: make(map[string]bool),
+		APIClient:           apiClient,
+		TokenStorage:        tokenStorage,
 	}
 }
 
@@ -123,38 +143,30 @@ func (state *AppState) SetWindow(w fyne.Window) {
 	state.Window = w
 }
 
-// hasServerErrorCode 检查错误信息是否包含服务器返回的错误码（code != 0），格式如 "xxx failed: 服务器错误信息"。
+// hasServerErrorCode 检查错误是否为服务器返回的业务错误（code != 0）。
+// 通过 network.APIError 类型判断，避免依赖错误消息字符串格式。
 func hasServerErrorCode(err error) bool {
-	if err == nil {
-		return false
+	var apiErr *network.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Code != 0
 	}
-	errStr := err.Error()
-	// 检查是否包含 "failed: " 或 "失败: " 模式
-	return strings.Contains(errStr, " failed: ") || strings.Contains(errStr, " 失败: ") || strings.Contains(errStr, " 出错: ")
+	return false
 }
 
-// handleServerErrorCode 当服务器返回错误码（code != 0）时，显示错误信息。
+// handleServerErrorCode 当服务器返回业务错误码（code != 0）时，显示错误信息。
 // 返回 true 表示已处理（已显示对话框），调用方应返回。
-// 返回 false 表示不是服务器错误码，调用方应继续处理。
+// 返回 false 表示不是服务器业务错误，调用方应继续处理。
 func handleServerErrorCode(err error, msgPrefix string, w fyne.Window) bool {
-	if !hasServerErrorCode(err) || w == nil {
+	var apiErr *network.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code == 0 || w == nil {
 		return false
 	}
-	// 提取服务器返回的错误信息
-	errStr := err.Error()
-	serverMsg := ""
-	for _, prefix := range []string{" 失败: ", " failed: ", " 出错: "} {
-		if idx := strings.Index(errStr, prefix); idx != -1 {
-			serverMsg = errStr[idx+len(prefix):]
-			break
-		}
-	}
 
+	msg := apiErr.Message
+	if msg == "" {
+		msg = "操作失败"
+	}
 	if showCustomConfirm != nil {
-		msg := serverMsg
-		if msg == "" {
-			msg = "操作失败"
-		}
 		showCustomConfirm(msgPrefix, msg, func(yes bool) {}, w)
 	}
 	return true

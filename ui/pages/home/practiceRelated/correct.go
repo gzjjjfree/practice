@@ -21,6 +21,35 @@ import (
 	"github.com/gzjjjfree/practice/parser"
 )
 
+// 题目内容/答案的最大长度限制（与 parser.SanitizeBankData 的持久化限制保持一致）。
+const (
+	maxQuestionContentLen = 10000 // 题干最大字符数
+	maxAnswerLen          = 1000  // 单个答案最大字符数
+)
+
+// validateQuestionInput 校验并规范化题目输入：去除首尾空白、过滤 XSS 危险内容、限制长度。
+// 返回错误信息（非空表示校验失败，调用方应提示用户并中止保存）。
+func validateQuestionInput(content string, answers []string) error {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return fmt.Errorf("题目内容不能为空")
+	}
+	if len(content) > maxQuestionContentLen {
+		return fmt.Errorf("题目内容过长（最多 %d 字符）", maxQuestionContentLen)
+	}
+
+	for _, a := range answers {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue // 空答案项由后续逻辑过滤，不视为错误
+		}
+		if len(a) > maxAnswerLen {
+			return fmt.Errorf("答案过长（最多 %d 字符）", maxAnswerLen)
+		}
+	}
+	return nil
+}
+
 // SyncStateToDisk 将内存中的 Question 对象转换回 BankData，序列化为 JSON，并写入本地存储。
 //
 // 功能说明：
@@ -269,8 +298,21 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		optionsContainer.Add(dynamicFixedAnsContainer)
 
 		btnSave.OnTapped = func() {
-			editQ.Content = strings.TrimSpace(contentEntry.Text)
-			editQ.Answers = strings.Split(strings.TrimSpace(ansEntry.Text), "、")
+			content := parser.SanitizeXSS(strings.TrimSpace(contentEntry.Text))
+			if err := validateQuestionInput(content, nil); err != nil {
+				customElements.ShowCustomInformation("无法保存", err.Error(), w)
+				return
+			}
+			editQ.Content = content
+			rawAnswers := strings.Split(strings.TrimSpace(ansEntry.Text), "、")
+			answers := make([]string, 0, len(rawAnswers))
+			for _, a := range rawAnswers {
+				a = parser.SanitizeXSS(strings.TrimSpace(a))
+				if a != "" {
+					answers = append(answers, a)
+				}
+			}
+			editQ.Answers = answers
 			ExecuteSave(w, state, editQ, onRefresh)
 		}
 
@@ -300,7 +342,12 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		optionsContainer.Add(radio)
 
 		btnSave.OnTapped = func() {
-			editQ.Content = strings.TrimSpace(contentEntry.Text)
+			content := parser.SanitizeXSS(strings.TrimSpace(contentEntry.Text))
+			if err := validateQuestionInput(content, nil); err != nil {
+				customElements.ShowCustomInformation("无法保存", err.Error(), w)
+				return
+			}
+			editQ.Content = content
 			ExecuteSave(w, state, editQ, onRefresh)
 		}
 
@@ -389,7 +436,12 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		}
 
 		btnSave.OnTapped = func() {
-			editQ.Content = strings.TrimSpace(contentEntry.Text)
+			content := parser.SanitizeXSS(strings.TrimSpace(contentEntry.Text))
+			if err := validateQuestionInput(content, nil); err != nil {
+				customElements.ShowCustomInformation("无法保存", err.Error(), w)
+				return
+			}
+			editQ.Content = content
 			labels := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J"}
 
 			var newValidOptions []core.Option
@@ -521,12 +573,23 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 //  4. 如果发生错误，则通过 dialog.ShowError 显示保存失败的错误信息并返回。
 //  5. 如果成功，则通过 customElements.ShowCustomInformation 显示成功提示，并调用 onRefresh() 刷新 UI。
 func ExecuteSave(w fyne.Window, state *core.AppState, editQ core.Question, onRefresh func()) {
+	// 统一兜底：过滤 XSS 危险内容并限制长度（调用方已校验，此处为防御性处理）
 	editQ.Content = parser.SanitizeXSS(editQ.Content)
+	if len(editQ.Content) > maxQuestionContentLen {
+		editQ.Content = editQ.Content[:maxQuestionContentLen]
+	}
 	for i := range editQ.Options {
 		editQ.Options[i].Text = parser.SanitizeXSS(editQ.Options[i].Text)
+		if len(editQ.Options[i].Text) > maxQuestionContentLen {
+			editQ.Options[i].Text = editQ.Options[i].Text[:maxQuestionContentLen]
+		}
 	}
 	for i, a := range editQ.Answers {
-		editQ.Answers[i] = parser.SanitizeXSS(a)
+		a = parser.SanitizeXSS(a)
+		if len(a) > maxAnswerLen {
+			a = a[:maxAnswerLen]
+		}
+		editQ.Answers[i] = a
 	}
 	for i, origQ := range state.Questions {
 		if origQ.ID == editQ.ID {

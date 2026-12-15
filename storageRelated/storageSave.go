@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/gzjjjfree/practice/core"
 )
@@ -79,7 +81,52 @@ func HandleUserSelectOption(state *core.AppState, q core.Question, selectedAnswe
 	}
 	state.PracticeRecordsMu.Unlock()
 
-	SavePracticeProgress(state)
+	SavePracticeProgressAsync(state)
+}
+
+// saveDebounceDelay 是答题进度异步写入的防抖延迟：连续答题时合并为一次磁盘写入，
+// 避免每次答题都同步写盘阻塞 UI 线程。
+const saveDebounceDelay = 500 * time.Millisecond
+
+var (
+	saveDebounceMu sync.Mutex
+	saveDebounce   = make(map[*core.AppState]*time.Timer)
+)
+
+// SavePracticeProgressAsync 异步保存答题进度（防抖 500ms）。
+// 连续调用时仅保留最后一次写入，磁盘 IO 在后台 goroutine 中执行，不阻塞 UI 线程。
+func SavePracticeProgressAsync(state *core.AppState) {
+	saveDebounceMu.Lock()
+	if t, ok := saveDebounce[state]; ok {
+		t.Reset(saveDebounceDelay)
+		saveDebounceMu.Unlock()
+		return
+	}
+	saveDebounce[state] = time.AfterFunc(saveDebounceDelay, func() {
+		saveDebounceMu.Lock()
+		delete(saveDebounce, state)
+		saveDebounceMu.Unlock()
+		SavePracticeProgress(state)
+	})
+	saveDebounceMu.Unlock()
+}
+
+// FlushPendingSaves 立即执行所有待写入的防抖任务（用于应用退出等场景），
+// 确保未落盘的答题进度不丢失。
+func FlushPendingSaves() {
+	saveDebounceMu.Lock()
+	timers := make([]*time.Timer, 0, len(saveDebounce))
+	for _, t := range saveDebounce {
+		timers = append(timers, t)
+	}
+	saveDebounce = make(map[*core.AppState]*time.Timer)
+	saveDebounceMu.Unlock()
+
+	for _, t := range timers {
+		if t.Stop() {
+			t.Reset(0) // 触发回调立即执行
+		}
+	}
 }
 
 // SavePracticeProgress saves current mode records and mode index to disk.
