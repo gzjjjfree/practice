@@ -53,7 +53,7 @@ type AppState struct {
 
 	// ✨ 当前题库的错题和收藏索引集（使用 map 方便在 UI 中 O(1) 复杂度查询）
 	// SetsMu 保护 WrongSet/FavSet 的并发读写：UI 线程与后台保存/加载协程均会访问。
-	SetsMu sync.Mutex
+	SetsMu   sync.Mutex
 	WrongSet map[string]bool // key 为 Question.ID
 	FavSet   map[string]bool // key 为 Question.ID
 
@@ -66,17 +66,21 @@ type AppState struct {
 	// ✨ PracticeRecords 数据竞争保护
 	PracticeRecordsMu sync.Mutex
 
+	// ModeMu 保护 mode 身份字段（Title/ModeIndices/ModeRecords 及 PracticeRecords 引用交换）。
+	// UI 线程模式切换与防抖后台保存协程均会访问；锁序约定：先 ModeMu 后 PracticeRecordsMu。
+	ModeMu sync.Mutex
+
 	// ✨ 搜索页防抖 Timer，页面切换时取消以避免访问过期状态
 	ActiveSearchTimer *time.Timer
 	SearchGeneration  int // 每次输入递增，timer 回调检查是否匹配当前代
 
 	// ======= 用户认证相关字段 =======
-	IsLoggedIn   bool                 // 是否已登录
-	Role         string               // 用户角色 ("superadmin"/"admin"/"user")
-	IsAdmin      bool                 // 是否为管理员（admin 或 superadmin）
-	Token        string               // JWT token
-	Username     string               // 用户名
-	APIClient    APIClientInterface   // API客户端接口（支持依赖注入与 Mock 测试）
+	IsLoggedIn   bool                  // 是否已登录
+	Role         string                // 用户角色 ("superadmin"/"admin"/"user")
+	IsAdmin      bool                  // 是否为管理员（admin 或 superadmin）
+	Token        string                // JWT token
+	Username     string                // 用户名
+	APIClient    APIClientInterface    // API客户端接口（支持依赖注入与 Mock 测试）
 	TokenStorage TokenStorageInterface // Token存储接口（支持依赖注入与 Mock 测试）
 
 	// ======= 服务器题库相关字段 =======
@@ -191,8 +195,22 @@ func (state *AppState) HandleAPIError(err error, actionName string, failCallback
 	return false
 }
 
+// dispatchUI runs fn on the Fyne main thread when an app runtime exists, so
+// callbacks that touch widgets are safe. Headless/test contexts without a
+// running app fall back to calling fn directly.
+func dispatchUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if fyne.CurrentApp() == nil {
+		fn()
+		return
+	}
+	fyne.Do(fn)
+}
+
 // doAPIRequest 统一封装"调用 API + 错误处理 + 回调"的重复模式。
-// fn 执行真正的 API 调用并返回 (result, err)；err 为 nil 视为成功。
+// fn 在后台 goroutine 执行（绝不阻塞 UI 主线程），完成回调经 dispatchUI 派发。
 // failCallback 在发生非服务器错误码时被触发（由 HandleAPIError 内部调用），用于向 UI 报告失败。
 // successCallback 在成功时被调用，传入 API 返回值 result。
 func doAPIRequest[T any](
@@ -202,16 +220,20 @@ func doAPIRequest[T any](
 	failCallback func(errMsg string),
 	successCallback func(result T),
 ) {
-	result, err := fn()
-	if err != nil {
-		state.HandleAPIError(err, actionName, failCallback)
-		return
-	}
-	successCallback(result)
+	go func() {
+		result, err := fn()
+		dispatchUI(func() {
+			if err != nil {
+				state.HandleAPIError(err, actionName, failCallback)
+				return
+			}
+			successCallback(result)
+		})
+	}()
 }
 
 // doAPIRequestVoid 专用于只返回 error 的 API 调用（如创建/更新/删除类接口）。
-// 语义与 doAPIRequest 一致，仅省略返回值处理。
+// 语义与 doAPIRequest 一致（后台执行 + dispatchUI 派发），仅省略返回值处理。
 func doAPIRequestVoid(
 	state *AppState,
 	actionName string,
@@ -219,12 +241,16 @@ func doAPIRequestVoid(
 	failCallback func(errMsg string),
 	successCallback func(),
 ) {
-	err := fn()
-	if err != nil {
-		state.HandleAPIError(err, actionName, failCallback)
-		return
-	}
-	successCallback()
+	go func() {
+		err := fn()
+		dispatchUI(func() {
+			if err != nil {
+				state.HandleAPIError(err, actionName, failCallback)
+				return
+			}
+			successCallback()
+		})
+	}()
 }
 
 // showCustomConfirm 用于显示确认对话框的函数（由初始化时设置）
@@ -315,15 +341,40 @@ func NormalizeAnswerLabel(s string) string {
 	return sb.String()
 }
 
+// isAllOptionLabels reports whether every rune is an option label A-I.
+func isAllOptionLabels(runes []rune) bool {
+	if len(runes) == 0 {
+		return false
+	}
+	for _, r := range runes {
+		if r < 'A' || r > 'I' {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeAnswerSlice 将用户答案字符串切分为排序后的标准答案切片。
 func NormalizeAnswerSlice(userAnswer string, q Question) []string {
 	var slice []string
 	userAnswer = NormalizeAnswerLabel(userAnswer)
-	if q.Type == "多选题" && strings.Contains(userAnswer, ",") {
-		for _, part := range strings.Split(userAnswer, ",") {
-			if s := NormalizeAnswerLabel(part); s != "" {
-				slice = append(slice, s)
+	if q.Type == "多选题" {
+		// 多选答案可能是 "A,B,C"、"Ａ、Ｂ、Ｃ" 或连写 "ABC"：
+		// 先按分隔符切分，再把纯选项标签连写（如 "ABC"）拆成单字母。
+		for _, part := range strings.FieldsFunc(userAnswer, func(r rune) bool {
+			return r == ',' || r == '、' || r == ' ' || r == '\t'
+		}) {
+			if part == "" {
+				continue
 			}
+			runes := []rune(part)
+			if len(runes) > 1 && isAllOptionLabels(runes) {
+				for _, r := range runes {
+					slice = append(slice, string(r))
+				}
+				continue
+			}
+			slice = append(slice, part)
 		}
 	} else if len(userAnswer) == 1 || (len(userAnswer) > 0 && len(userAnswer) <= 3 && !strings.Contains(userAnswer, "、")) {
 		slice = []string{userAnswer}
@@ -366,34 +417,38 @@ func (state *AppState) InitNetwork() {
 
 // Login performs user login.
 func (state *AppState) Login(username, password string, callback func(success bool, msg string)) {
-	data, err := state.APIClient.Login(username, password)
-	if err != nil {
-		if state.HandleAPIError(err, "登录", func(msg string) { callback(false, msg) }) {
+	go func() {
+		data, err := state.APIClient.Login(username, password)
+		if err != nil {
+			dispatchUI(func() {
+				state.HandleAPIError(err, "登录", func(msg string) { callback(false, msg) })
+			})
 			return
 		}
-		return
-	}
 
-	state.Token = data.Token
-	state.Username = data.Username
-	state.Role = data.Role
-	state.IsLoggedIn = true
-	state.IsAdmin = (data.Role == "admin" || data.Role == "superadmin")
-	state.ExamAnswers = make(map[string]string)
-
-	// Save token and refresh token to local storage
-	if err := state.TokenStorage.SaveToken(data.Token); err != nil {
-		callback(false, "Token保存失败")
-		return
-	}
-	if data.Refresh != "" {
-		if err := state.TokenStorage.SaveRefreshToken(data.Refresh); err != nil {
-			// refresh token save failure is non-critical
-			_ = err
+		// Save token and refresh token to local storage (off the UI thread).
+		if err := state.TokenStorage.SaveToken(data.Token); err != nil {
+			dispatchUI(func() { callback(false, "Token保存失败") })
+			return
 		}
-	}
+		if data.Refresh != "" {
+			if err := state.TokenStorage.SaveRefreshToken(data.Refresh); err != nil {
+				// refresh token save failure is non-critical
+				_ = err
+			}
+		}
 
-	callback(true, "登录成功")
+		dispatchUI(func() {
+			state.Token = data.Token
+			state.Username = data.Username
+			state.Role = data.Role
+			state.IsLoggedIn = true
+			state.IsAdmin = (data.Role == "admin" || data.Role == "superadmin")
+			state.ExamAnswers = make(map[string]string)
+
+			callback(true, "登录成功")
+		})
+	}()
 }
 
 // Logout performs user logout.
@@ -415,23 +470,30 @@ func (state *AppState) Logout(callback func(success bool, msg string)) {
 	state.MyExams = nil
 	state.UserAnswers = make(map[string][]string)
 	state.Submitted = make(map[string]bool)
+	state.ModeMu.Lock()
+	state.PracticeRecordsMu.Lock()
 	state.ModeRecords = make(map[string]map[string]string)
 	state.PracticeRecords = make(map[string]string)
+	state.ModeIndices = make(map[string]int)
+	state.PracticeRecordsMu.Unlock()
+	state.ModeMu.Unlock()
 	state.SetsMu.Lock()
 	state.WrongSet = make(map[string]bool)
 	state.FavSet = make(map[string]bool)
 	state.SetsMu.Unlock()
-	state.ModeIndices = make(map[string]int)
 
-	// Clear saved token and refresh token
-	if err := state.TokenStorage.ClearToken(); err != nil {
-		if state.HandleAPIError(err, "退出登录", func(msg string) { callback(false, msg) }) {
-			return
-		}
-		return
-	}
+	// Clear saved token and refresh token (file I/O off the UI thread).
+	go func() {
+		err := state.TokenStorage.ClearToken()
+		dispatchUI(func() {
+			if err != nil {
+				state.HandleAPIError(err, "退出登录", func(msg string) { callback(false, msg) })
+				return
+			}
 
-	callback(true, "已退出登录")
+			callback(true, "已退出登录")
+		})
+	}()
 }
 
 // FetchServerBankList retrieves available question banks from server.
@@ -442,18 +504,6 @@ func (state *AppState) FetchServerBankList(callback func(success bool, banks []n
 		func(banks []network.ServerBankItem) {
 			state.ServerBanks = banks
 			callback(true, banks, "获取成功")
-		},
-	)
-}
-
-// DownloadServerBank downloads a question bank from server.
-func (state *AppState) DownloadServerBank(bankID int, callback func(success bool, msg string)) {
-	doAPIRequest(state, "下载题库",
-		func() (*network.ServerBankData, error) { return state.APIClient.DownloadBank(bankID) },
-		func(msg string) { callback(false, msg) },
-		func(bankData *network.ServerBankData) {
-			state.CurrentServerBank = bankData
-			callback(true, "题库下载成功")
 		},
 	)
 }
@@ -472,34 +522,14 @@ func (state *AppState) DownloadServerBankForExam(bankID int, callback func(succe
 
 // ==================== 考试相关方法 ====================
 
-// CreateExamSession creates a new exam session.
-func (state *AppState) CreateExamSession(examTemplateID int, callback func(success bool, sessionID string, questions []network.ServerQuestion, msg string)) {
-	doAPIRequest(state, "创建考试",
-		func() (*network.ExamSessionData, error) { return state.APIClient.CreateExamSession(examTemplateID) },
-		func(msg string) { callback(false, "", nil, msg) },
-		func(sessionData *network.ExamSessionData) {
-			state.ExamSessionID = sessionData.ExamSessionID
-			state.ExamAnswers = make(map[string]string)
-			callback(true, sessionData.ExamSessionID, sessionData.Questions, "考试已创建")
-		},
-	)
-}
-
 // SubmitExamSubmission submits exam answers to server.
 func (state *AppState) SubmitExamSubmission(callback func(success bool, result *network.ExamResult, msg string)) {
 	doAPIRequest(state, "提交考试",
-		func() (*network.ExamResult, error) { return state.APIClient.SubmitExam(state.ExamSessionID, state.ExamAnswers) },
+		func() (*network.ExamResult, error) {
+			return state.APIClient.SubmitExam(state.ExamSessionID, state.ExamAnswers)
+		},
 		func(msg string) { callback(false, nil, msg) },
 		func(result *network.ExamResult) { callback(true, result, "考试提交成功") },
-	)
-}
-
-// UploadWrongSetToServer uploads wrong-set to server.
-func (state *AppState) UploadWrongSetToServer(wrongQuestions []network.WrongQuestionItem, callback func(success bool, msg string)) {
-	doAPIRequest(state, "上传错题集",
-		func() (error, error) { return nil, state.APIClient.UploadWrongSet(wrongQuestions) },
-		func(msg string) { callback(false, msg) },
-		func(_ error) { callback(true, "错题集上传成功") },
 	)
 }
 
@@ -522,7 +552,9 @@ func (state *AppState) CreateExamTemplate(req network.CreateExamTemplateReq, cal
 	doAPIRequest(state, "创建考试模板",
 		func() (*network.ExamTemplateItem, error) { return state.APIClient.CreateExamTemplate(req) },
 		func(msg string) { callback(false, 0, msg) },
-		func(template *network.ExamTemplateItem) { callback(true, template.TemplateID, "考试模板创建成功") },
+		func(template *network.ExamTemplateItem) {
+			callback(true, template.TemplateID, "考试模板创建成功")
+		},
 	)
 }
 
@@ -548,73 +580,89 @@ func (state *AppState) CreateAndPushExam(req network.CreateAndPushReq, callback 
 
 // LoadMyExams retrieves the current user's assigned exams.
 func (state *AppState) LoadMyExams(callback func(success bool, exams []network.MyExamItem, msg string)) {
-	exams, err := state.APIClient.GetMyExams()
-	if err != nil {
-		if state.HandleAPIError(err, "获取我的考试", func(msg string) { callback(false, nil, msg) }) {
-			return
-		}
-		return
-	}
+	go func() {
+		exams, _, err := state.APIClient.GetMyExams(50, 0)
+		dispatchUI(func() {
+			if err != nil {
+				if state.HandleAPIError(err, "获取我的考试", func(msg string) { callback(false, nil, msg) }) {
+					return
+				}
+				return
+			}
 
-	state.MyExams = exams
-	callback(true, exams, "获取成功")
+			state.MyExams = exams
+			callback(true, exams, "获取成功")
+		})
+	}()
 }
 
 // StartMyExam starts an exam and returns the question session.
 func (state *AppState) StartMyExam(examID int, callback func(success bool, sessionID string, questions []network.ServerQuestion, msg string)) {
-	sessionData, err := state.APIClient.StartMyExam(examID)
-	if err != nil {
-		// 通过结构化 Kind 判别考试超时，避免依赖错误消息字符串匹配。
-		var apiErr *network.APIError
-		if errors.As(err, &apiErr) && apiErr.Kind == network.KindExamTimeout {
-			callback(false, "", nil, "考试已超时")
-			return
-		}
-		if state.HandleAPIError(err, "开始考试", func(msg string) { callback(false, "", nil, msg) }) {
-			return
-		}
-		return
-	}
+	go func() {
+		sessionData, err := state.APIClient.StartMyExam(examID)
+		dispatchUI(func() {
+			if err != nil {
+				// 通过结构化 Kind 判别考试超时，避免依赖错误消息字符串匹配。
+				var apiErr *network.APIError
+				if errors.As(err, &apiErr) && apiErr.Kind == network.KindExamTimeout {
+					callback(false, "", nil, "考试已超时")
+					return
+				}
+				if state.HandleAPIError(err, "开始考试", func(msg string) { callback(false, "", nil, msg) }) {
+					return
+				}
+				return
+			}
 
-	state.ExamSessionID = sessionData.ExamSessionID
-	state.ExamAnswers = make(map[string]string)
-	callback(true, sessionData.ExamSessionID, sessionData.Questions, "考试已开始")
+			state.ExamSessionID = sessionData.ExamSessionID
+			state.ExamAnswers = make(map[string]string)
+			callback(true, sessionData.ExamSessionID, sessionData.Questions, "考试已开始")
+		})
+	}()
 }
 
 // SubmitMyExamSubmission submits my exam answers and gets results.
 func (state *AppState) SubmitMyExamSubmission(callback func(success bool, result *network.ExamResult, msg string)) {
-	result, err := state.APIClient.SubmitMyExam(state.ExamSessionID, state.ExamAnswers)
-	if err != nil {
-		if state.HandleAPIError(err, "提交考试", func(msg string) { callback(false, nil, msg) }) {
-			return
-		}
-		return
-	}
+	go func() {
+		result, err := state.APIClient.SubmitMyExam(state.ExamSessionID, state.ExamAnswers)
+		dispatchUI(func() {
+			if err != nil {
+				if state.HandleAPIError(err, "提交考试", func(msg string) { callback(false, nil, msg) }) {
+					return
+				}
+				return
+			}
 
-	callback(true, result, "考试提交成功")
+			callback(true, result, "考试提交成功")
+		})
+	}()
 }
 
 // ==================== 刷新 Token ====================
 
 // RefreshToken refreshes the access token using refresh token.
 func (state *AppState) RefreshToken(refreshToken string, callback func(success bool, token string, msg string)) {
-	data, err := state.APIClient.RefreshToken(refreshToken)
-	if err != nil {
-		if state.HandleAPIError(err, "刷新Token", func(msg string) { callback(false, "", msg) }) {
-			return
-		}
-		return
-	}
+	go func() {
+		data, err := state.APIClient.RefreshToken(refreshToken)
+		dispatchUI(func() {
+			if err != nil {
+				if state.HandleAPIError(err, "刷新Token", func(msg string) { callback(false, "", msg) }) {
+					return
+				}
+				return
+			}
 
-	state.Token = data.Token
-	// Save the new refresh token
-	if data.Token != "" {
-		if err := state.TokenStorage.SaveToken(data.Token); err != nil {
-			// non-critical
-			_ = err
-		}
-	}
-	callback(true, data.Token, "Token 刷新成功")
+			state.Token = data.Token
+			// Save the new refresh token
+			if data.Token != "" {
+				if err := state.TokenStorage.SaveToken(data.Token); err != nil {
+					// non-critical
+					_ = err
+				}
+			}
+			callback(true, data.Token, "Token 刷新成功")
+		})
+	}()
 }
 
 // RefreshTokenAuto refreshes the access token using the stored refresh token.
@@ -690,19 +738,23 @@ func (state *AppState) DeleteUser(userID int, callback func(success bool, msg st
 // The msg parameter in callback contains the server's msg field, which may include "already exist"
 // to indicate duplicate banks. The duplicates parameter contains the names of duplicate banks.
 func (state *AppState) ImportBanks(req network.BankImportReq, callback func(success bool, imported, failed int, errors []string, duplicates []string, msg string)) {
-	result, msg, err := state.APIClient.ImportBanks(req)
-	if err != nil {
-		var duplicates []string
-		var errors []string
-		if result != nil {
-			duplicates = result.Duplicates
-			errors = result.Errors
-		}
-		callback(false, 0, 0, errors, duplicates, msg)
-		return
-	}
+	go func() {
+		result, msg, err := state.APIClient.ImportBanks(req)
+		dispatchUI(func() {
+			if err != nil {
+				var duplicates []string
+				var errors []string
+				if result != nil {
+					duplicates = result.Duplicates
+					errors = result.Errors
+				}
+				callback(false, 0, 0, errors, duplicates, msg)
+				return
+			}
 
-	callback(true, result.Imported, result.Failed, result.Errors, result.Duplicates, msg)
+			callback(true, result.Imported, result.Failed, result.Errors, result.Duplicates, msg)
+		})
+	}()
 }
 
 // FetchBanksByOwner retrieves the list of question banks by owner username.
@@ -766,15 +818,19 @@ func (state *AppState) PushBank(displayName, ownerUsername string, targetUsernam
 		Overwrite:       overwrite,
 	}
 
-	result, err := state.APIClient.PushBank(req)
-	if err != nil {
-		if state.HandleAPIError(err, "推送题库", func(msg string) { callback(false, 0, 0, nil, msg) }) {
-			return
-		}
-		return
-	}
+	go func() {
+		result, err := state.APIClient.PushBank(req)
+		dispatchUI(func() {
+			if err != nil {
+				if state.HandleAPIError(err, "推送题库", func(msg string) { callback(false, 0, 0, nil, msg) }) {
+					return
+				}
+				return
+			}
 
-	callback(true, result.Pushed, result.Updated, result.Conflict, "推送成功")
+			callback(true, result.Pushed, result.Updated, result.Conflict, "推送成功")
+		})
+	}()
 }
 
 // FetchBanksList retrieves the list of question banks with pagination and filters.
@@ -800,73 +856,12 @@ func (state *AppState) CreateBank(req network.CreateBankReq, callback func(succe
 	)
 }
 
-// UpdateBank updates an existing question bank.
-func (state *AppState) UpdateBank(bankID int, req network.CreateBankReq, callback func(success bool, msg string)) {
-	doAPIRequestVoid(state, "更新题库",
-		func() error { return state.APIClient.UpdateBank(bankID, req) },
-		func(msg string) { callback(false, msg) },
-		func() { callback(true, "题库更新成功") },
-	)
-}
-
 // DeleteBank deletes a question bank by display_name and owner_username.
 func (state *AppState) DeleteBank(displayName, ownerUsername string, callback func(success bool, msg string)) {
 	doAPIRequestVoid(state, "删除题库",
 		func() error { return state.APIClient.DeleteBank(displayName, ownerUsername) },
 		func(msg string) { callback(false, msg) },
 		func() { callback(true, "题库删除成功") },
-	)
-}
-
-// ==================== 题目管理 ====================
-
-// FetchQuestions retrieves the list of questions with pagination and filters.
-func (state *AppState) FetchQuestions(bankID int, content, questionType, difficulty string, limit, offset int, callback func(success bool, questions []network.QuestionItem, total int, msg string)) {
-	var total int
-	doAPIRequest(state, "获取题目列表",
-		func() ([]network.QuestionItem, error) {
-			questions, t, err := state.APIClient.FetchQuestions(bankID, content, questionType, difficulty, limit, offset)
-			total = t
-			return questions, err
-		},
-		func(msg string) { callback(false, nil, 0, msg) },
-		func(questions []network.QuestionItem) { callback(true, questions, total, "获取成功") },
-	)
-}
-
-// CreateQuestion adds a new question to a bank.
-func (state *AppState) CreateQuestion(bankID int, req network.CreateQuestionReq, callback func(success bool, questionID int, msg string)) {
-	doAPIRequest(state, "创建题目",
-		func() (int, error) { return state.APIClient.CreateQuestion(bankID, req) },
-		func(msg string) { callback(false, 0, msg) },
-		func(questionID int) { callback(true, questionID, "题目添加成功") },
-	)
-}
-
-// UpdateQuestion updates an existing question.
-func (state *AppState) UpdateQuestion(bankID, questionID int, req network.CreateQuestionReq, callback func(success bool, msg string)) {
-	doAPIRequestVoid(state, "更新题目",
-		func() error { return state.APIClient.UpdateQuestion(bankID, questionID, req) },
-		func(msg string) { callback(false, msg) },
-		func() { callback(true, "题目更新成功") },
-	)
-}
-
-// DeleteQuestion deletes a question from a bank.
-func (state *AppState) DeleteQuestion(bankID, questionID int, callback func(success bool, msg string)) {
-	doAPIRequestVoid(state, "删除题目",
-		func() error { return state.APIClient.DeleteQuestion(bankID, questionID) },
-		func(msg string) { callback(false, msg) },
-		func() { callback(true, "题目删除成功") },
-	)
-}
-
-// BatchImportQuestions batch imports questions to a bank.
-func (state *AppState) BatchImportQuestions(req network.BatchImportQuestionsReq, callback func(success bool, imported, failed int, errors []string, msg string)) {
-	doAPIRequest(state, "批量导入题目",
-		func() (*network.ImportResult, error) { return state.APIClient.BatchImportQuestions(req) },
-		func(msg string) { callback(false, 0, 0, nil, msg) },
-		func(result *network.ImportResult) { callback(true, result.Imported, result.Duplicates, result.Errors, "导入完成") },
 	)
 }
 
@@ -922,14 +917,18 @@ func (state *AppState) CancelExam(templateID int, cancelReason string, callback 
 	doAPIRequest(state, "取消考试",
 		func() (*network.CancelData, error) { return state.APIClient.CancelExam(req) },
 		func(msg string) { callback(false, 0, msg) },
-		func(data *network.CancelData) { callback(true, data.AffectedCount, "考试取消成功，影响 "+fmt.Sprintf("%d", data.AffectedCount)+" 个用户") },
+		func(data *network.CancelData) {
+			callback(true, data.AffectedCount, "考试取消成功，影响 "+fmt.Sprintf("%d", data.AffectedCount)+" 个用户")
+		},
 	)
 }
 
 // ExportResults exports exam results.
 func (state *AppState) ExportResults(templateID, examID int, format string, callback func(success bool, results []network.ExportResultItem, msg string)) {
 	doAPIRequest(state, "导出结果",
-		func() ([]network.ExportResultItem, error) { return state.APIClient.ExportResults(templateID, examID, format) },
+		func() ([]network.ExportResultItem, error) {
+			return state.APIClient.ExportResults(templateID, examID, format)
+		},
 		func(msg string) { callback(false, nil, msg) },
 		func(results []network.ExportResultItem) { callback(true, results, "导出成功") },
 	)
@@ -1025,9 +1024,11 @@ func SyncQuestionsToState(state *AppState, bankData *parser.BankData) {
 		state.Questions[idx] = ConvertBankQuestion(srcQ, bankData.DisplayName)
 	}
 
+	state.ModeMu.Lock()
 	if state.ModeIndices == nil {
 		state.ModeIndices = make(map[string]int)
 	}
+	state.ModeMu.Unlock()
 }
 
 // CalculateCurrentModeStats counts correct/wrong answers from PracticeRecords for the current mode.

@@ -2,7 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"strings"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -11,8 +10,8 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
 	"github.com/gzjjjfree/practice/ui/pages/home/practiceRelated"
+	"strings"
 )
-
 
 // ShowExamQuestionModal 显示考试题目导航弹窗，以网格形式展示所有题目并标记答题状态（已答/未答/当前）。
 // 题目状态用颜色编码：蓝色=当前题目，绿色=已答题目，灰色/默认=未作答。
@@ -177,7 +176,11 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 			return
 		}
 		localQuestions := make([]core.Question, len(result.Items))
+		state.ModeMu.Lock()
+		state.PracticeRecordsMu.Lock()
 		state.PracticeRecords = make(map[string]string)
+		state.PracticeRecordsMu.Unlock()
+		state.ModeMu.Unlock()
 		for i, item := range result.Items {
 			var convertedOpts []core.Option
 			for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
@@ -207,12 +210,16 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 				Score:   1.0,
 			}
 			if item.UserAnswer != "" && item.UserAnswer != "null" {
+				state.PracticeRecordsMu.Lock()
 				state.PracticeRecords[item.QuestionID] = item.UserAnswer
+				state.PracticeRecordsMu.Unlock()
 			}
 		}
 		state.CurrentList = localQuestions
+		state.ModeMu.Lock()
 		state.Index = 0
 		state.Title = exam.BankName + " - 考试详情"
+		state.ModeMu.Unlock()
 		state.CurrentFileName = exam.BankName
 		practiceRelated.ShowPractice(w, state, func(win fyne.Window, s *core.AppState) {
 			onBack()

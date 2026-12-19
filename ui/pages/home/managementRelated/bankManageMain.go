@@ -324,19 +324,13 @@ func showSuperAdminUpload(w fyne.Window, state *core.AppState, onUploaded func()
 							customElements.NewCenterRichText(fmt.Sprintf(core.BankManageDuplicateBanksConfirmMsg, nameList)),
 							func(confirm bool) bool {
 								if confirm {
-									var banksOverwrite []network.BankImportItem
-									for _, item := range banks {
-										item.Overwrite = true
-										banksOverwrite = append(banksOverwrite, item)
-									}
-
-									reqOverwrite := network.BankImportReq{
-										OwnerUsername: state.Username,
-										Banks:         banksOverwrite,
-									}
-
+									// 规范 3.3.4：导入端点 banks[] 无 overwrite 字段；重复题库按相同
+									// 请求体重发，由服务器再次报告（不再置非规范的 overwrite 标志）。
 									loadingDial2 := customElements.ShowCustomLoading("上传题库", "正在上传", w)
-									state.ImportBanks(reqOverwrite, func(success2 bool, imported2, failed2 int, errors2 []string, duplicates2 []string, msg2 string) {
+									state.ImportBanks(network.BankImportReq{
+										OwnerUsername: state.Username,
+										Banks:         banks,
+									}, func(success2 bool, imported2, failed2 int, errors2 []string, duplicates2 []string, msg2 string) {
 										loadingDial2.Hide()
 										if success2 {
 											customElements.ShowCustomInformation(core.BankManageSuccessMsgType, fmt.Sprintf(core.BankManageUploadCompleteMsg, imported2, failed2), w)

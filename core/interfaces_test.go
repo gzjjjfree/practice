@@ -58,34 +58,26 @@ type MockAPIClient struct {
 	token string
 }
 
-func (m *MockAPIClient) GetToken() string                  { return m.token }
-func (m *MockAPIClient) SetToken(token string)             { m.token = token }
+func (m *MockAPIClient) GetToken() string      { return m.token }
+func (m *MockAPIClient) SetToken(token string) { m.token = token }
 func (m *MockAPIClient) Login(username, password string) (*network.LoginData, error) {
 	return &network.LoginData{Token: "mock-token", Refresh: "mock-refresh"}, nil
 }
-func (m *MockAPIClient) Logout() error                     { return nil }
 func (m *MockAPIClient) RefreshToken(refreshToken string) (*network.RefreshData, error) {
 	return &network.RefreshData{Token: "new-mock-token"}, nil
 }
 
 // 其他方法返回零值，仅用于满足接口要求
 func (m *MockAPIClient) FetchBankList() ([]network.ServerBankItem, error) { return nil, nil }
-func (m *MockAPIClient) DownloadBank(bankID int) (*network.ServerBankData, error) {
-	return nil, nil
-}
 func (m *MockAPIClient) DownloadServerBankForExam(bankID int) (*network.ServerBankData, error) {
-	return nil, nil
-}
-func (m *MockAPIClient) UploadWrongSet(wrongQuestions []network.WrongQuestionItem) error {
-	return nil
-}
-func (m *MockAPIClient) CreateExamSession(examTemplateID int) (*network.ExamSessionData, error) {
 	return nil, nil
 }
 func (m *MockAPIClient) SubmitExam(examSessionID string, answers map[string]string) (*network.ExamResult, error) {
 	return nil, nil
 }
-func (m *MockAPIClient) GetMyExams() ([]network.MyExamItem, error) { return nil, nil }
+func (m *MockAPIClient) GetMyExams(limit, offset int) ([]network.MyExamItem, int, error) {
+	return nil, 0, nil
+}
 func (m *MockAPIClient) StartMyExam(examID int) (*network.ExamSessionData, error) {
 	return nil, nil
 }
@@ -122,23 +114,7 @@ func (m *MockAPIClient) FetchBanksList(bankName, category string, limit, offset 
 	return nil, 0, nil
 }
 func (m *MockAPIClient) CreateBank(req network.CreateBankReq) (int, error) { return 0, nil }
-func (m *MockAPIClient) UpdateBank(bankID int, req network.CreateBankReq) error {
-	return nil
-}
 func (m *MockAPIClient) DeleteBank(displayName, ownerUsername string) error { return nil }
-func (m *MockAPIClient) FetchQuestions(bankID int, content, questionType, difficulty string, limit, offset int) ([]network.QuestionItem, int, error) {
-	return nil, 0, nil
-}
-func (m *MockAPIClient) CreateQuestion(bankID int, req network.CreateQuestionReq) (int, error) {
-	return 0, nil
-}
-func (m *MockAPIClient) UpdateQuestion(bankID int, questionID int, req network.CreateQuestionReq) error {
-	return nil
-}
-func (m *MockAPIClient) DeleteQuestion(bankID int, questionID int) error { return nil }
-func (m *MockAPIClient) BatchImportQuestions(req network.BatchImportQuestionsReq) (*network.ImportResult, error) {
-	return nil, nil
-}
 func (m *MockAPIClient) FetchTemplates(limit, offset int) ([]network.TemplateItem, int, error) {
 	return nil, 0, nil
 }
@@ -192,5 +168,5 @@ func (m *MockTokenStorage) ClearToken() error {
 	return nil
 }
 func (m *MockTokenStorage) SaveRefreshToken(refreshToken string) error { return nil }
-func (m *MockTokenStorage) LoadRefreshToken() string                    { return "mock-refresh" }
-func (m *MockTokenStorage) ClearRefreshToken() error                    { return nil }
+func (m *MockTokenStorage) LoadRefreshToken() string                   { return "mock-refresh" }
+func (m *MockTokenStorage) ClearRefreshToken() error                   { return nil }

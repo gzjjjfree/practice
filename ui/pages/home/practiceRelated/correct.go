@@ -1127,12 +1127,16 @@ func ShowAddNewBankDialog(w fyne.Window, state *core.AppState, onRefresh func())
 			state.CurrentFileName = bankName
 			state.Questions = []core.Question{}
 			state.CurrentList = []core.Question{}
-			state.Index = 0
 			state.SetsMu.Lock()
 			state.WrongSet = make(map[string]bool)
 			state.FavSet = make(map[string]bool)
 			state.SetsMu.Unlock()
+			state.ModeMu.Lock()
+			state.Index = 0
+			state.PracticeRecordsMu.Lock()
 			state.PracticeRecords = make(map[string]string)
+			state.PracticeRecordsMu.Unlock()
+			state.ModeMu.Unlock()
 
 			storageRelated.RefreshLocalFilesList(state)
 			customElements.ShowCustomInformation("成功", "新题库创建成功并已切换", w)

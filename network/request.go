@@ -14,6 +14,40 @@ import (
 	"github.com/gzjjjfree/practice/parser"
 )
 
+// cacheableGet reports whether a GET endpoint is small, stable list data safe to
+// cache. Dynamic collections (users/admins/my-exams/login-logs) and large per-item
+// or export payloads are deliberately excluded: stale admin lists mislead operators
+// and 50 MB banks blow resident memory.
+func cacheableGet(method, endpoint string) bool {
+	if method != "GET" {
+		return false
+	}
+	path := endpoint
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	switch path {
+	case "/banks", "/banks/owner", "/templates", "/my-banks":
+		return true
+	}
+	return false
+}
+
+// backoffSleep sleeps with exponential backoff plus jitter for retry attempts.
+func backoffSleep(attempt int) {
+	base := 300 * time.Millisecond
+	backoff := base * time.Duration(1<<uint(attempt-1))
+	if backoff > 4*time.Second {
+		backoff = 4 * time.Second
+	}
+	jitter := time.Duration(time.Now().UnixNano()%200-100) * time.Millisecond
+	d := backoff + jitter
+	if d < 100*time.Millisecond {
+		d = 100 * time.Millisecond
+	}
+	time.Sleep(d)
+}
+
 // doRequest performs an HTTP request with JSON body and returns parsed response using context.Background().
 func (c *APIClient) doRequest(method, endpoint string, reqBody, respBody interface{}) error {
 	return c.doRequestWithContext(context.Background(), method, endpoint, reqBody, respBody)
@@ -36,24 +70,10 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 	cacheKey := fmt.Sprintf("%s:%s:%s", method, endpoint, string(reqBodyBytes))
 
-	// 6.2.1 区分读写缓存策略：题库/模板等静态数据可缓存，用户信息/考试等动态数据不缓存
-	shouldCache := method == "GET" && (strings.Contains(endpoint, "/banks") || strings.Contains(endpoint, "/templates"))
-	
-	// 扩展缓存范围：用户列表、考试列表等动态数据也缓存（短 TTL）
-	if method == "GET" {
-		// 用户列表相关端点
-		if strings.Contains(endpoint, "/users") || strings.Contains(endpoint, "/admins") {
-			shouldCache = true
-		}
-		// 我的考试列表
-		if strings.Contains(endpoint, "/my-exams") && !strings.Contains(endpoint, "/start") && !strings.Contains(endpoint, "/submit") {
-			shouldCache = true
-		}
-		// 登录日志
-		if strings.Contains(endpoint, "/login-logs") {
-			shouldCache = true
-		}
-	}
+	// Only small, stable list endpoints are cached. Dynamic collections (users,
+	// admins, my-exams, login-logs) and large per-item/export payloads are never
+	// cached: stale admin lists mislead operators and 50 MB banks blow memory.
+	shouldCache := cacheableGet(method, endpoint)
 
 	if shouldCache {
 		if cached, ok := c.cache.get(cacheKey); ok {
@@ -96,9 +116,10 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			call.wg.Done()
 		}()
 	} else {
-		// 非缓存请求或非 GET 请求：清理缓存（6.2.2 缓存失效机制）
+		// Non-GET mutations invalidate only the affected collection's cached lists,
+		// so unrelated entries (e.g. bank lists after a user write) survive.
 		if method != "GET" && c.cache != nil {
-			c.cache.clear()
+			c.cache.invalidatePrefix(endpoint)
 		}
 	}
 
@@ -125,25 +146,18 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			}
 		}
 
-		// Always send Authorization header — server requires it for all requests (including login).
-		// When token is empty, send empty Bearer to satisfy server's header check.
-		req.Header.Set("Authorization", "Bearer "+c.GetToken())
+		// Public auth endpoints omit the Authorization header per FRONTEND_API_GUIDE.md
+		// 3.1.1: /auth/login and /auth/refresh are public — an empty or invalid Bearer is
+		// rejected as "invalid or expired token". All other endpoints send it（注 17.2）.
+		if endpoint != "/auth/login" && endpoint != "/auth/refresh" {
+			req.Header.Set("Authorization", "Bearer "+c.GetToken())
+		}
 
 		resp, err = c.client.Do(req)
 		if err != nil {
 			if attempt < maxRetries {
 				slog.Debug("network error, retrying", "endpoint", endpoint, "attempt", attempt, "maxRetries", maxRetries, "err", err)
-				base := 300 * time.Millisecond
-				backoff := base * time.Duration(1<<uint(attempt-1))
-				if backoff > 4*time.Second {
-					backoff = 4 * time.Second
-				}
-				jitter := time.Duration(time.Now().UnixNano()%200-100) * time.Millisecond
-				sleepDuration := backoff + jitter
-				if sleepDuration < 100*time.Millisecond {
-					sleepDuration = 100 * time.Millisecond
-				}
-				time.Sleep(sleepDuration)
+				backoffSleep(attempt)
 				continue
 			}
 			duration := time.Since(startTime)
@@ -192,17 +206,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		if resp.StatusCode >= 500 && attempt < maxRetries {
 			resp.Body.Close()
 			slog.Debug("server error, retrying", "endpoint", endpoint, "status", resp.StatusCode, "attempt", attempt)
-			base := 300 * time.Millisecond
-			backoff := base * time.Duration(1<<uint(attempt-1))
-			if backoff > 4*time.Second {
-				backoff = 4 * time.Second
-			}
-			jitter := time.Duration(time.Now().UnixNano()%200-100) * time.Millisecond
-			sleepDuration := backoff + jitter
-			if sleepDuration < 100*time.Millisecond {
-				sleepDuration = 100 * time.Millisecond
-			}
-			time.Sleep(sleepDuration)
+			backoffSleep(attempt)
 			continue
 		}
 
@@ -225,7 +229,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	// Accept all 2xx success codes (200 OK, 201 Created, etc.).
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if shouldCache && c.cache != nil {
-			c.cache.put(cacheKey, bodyBytes)
+			c.cache.put(cacheKey, endpoint, bodyBytes)
 			// Also update inFlight call.val if it exists
 			c.inFlightMu.Lock()
 			if call, exists := c.inFlight[cacheKey]; exists {
@@ -246,25 +250,40 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	bodyStr := string(bodyBytes)
 
 	var apiErr struct {
-		Code  int    `json:"code"`
-		Msg   string `json:"msg"`
-		Error string `json:"error"`
+		Code  int             `json:"code"`
+		Msg   string          `json:"msg"`
+		Error json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(bodyBytes, &apiErr); err == nil {
+		// error 字段兼容规范 §2 的两种形态：字符串 "detailed error" 或对象 {"message": "..."}。
+		errText := ""
+		if len(apiErr.Error) > 0 {
+			var s string
+			if err3 := json.Unmarshal(apiErr.Error, &s); err3 == nil {
+				errText = s
+			} else {
+				var obj struct {
+					Message string `json:"message"`
+				}
+				if err3 := json.Unmarshal(apiErr.Error, &obj); err3 == nil {
+					errText = obj.Message
+				}
+			}
+		}
 		// 根据 error 字段生成具体的错误信息
 		errMsg := apiErr.Msg
 		errKind := ""
-		if apiErr.Error != "" {
+		if errText != "" {
 			switch {
-			case apiErr.Error == "user not found":
+			case errText == "user not found":
 				errMsg = "账号不存在"
-			case apiErr.Error == "wrong password":
+			case errText == "wrong password":
 				errMsg = "密码错误"
-			case strings.Contains(apiErr.Error, "exam has timeout"):
+			case strings.Contains(errText, "exam has timeout"):
 				errMsg = "考试已超时"
 				errKind = KindExamTimeout
 			default:
-				errMsg = apiErr.Error
+				errMsg = errText
 			}
 		}
 

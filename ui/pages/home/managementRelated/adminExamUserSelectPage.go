@@ -366,15 +366,8 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 				TargetUserIDs: targetUserIDs,
 			}
 
-			if ws.sourceTab == 0 {
-				if len(ws.localBankKeys) > 0 {
-					req.LocalBankKey = ws.localBankKeys[0]
-				}
-			} else {
-				if len(ws.serverBankIDs) > 0 {
-					req.ServerBankID = ws.serverBankIDs[0]
-				}
-			}
+			// 规范 §16/3.4.8：create-and-push 不传 local_bank_key/server_bank_id，
+			// 题库来源由服务器记为 bank_source='client'。
 
 			state.CreateAndPushExam(req, func(success bool, data *network.CreateAndPushData, msg string) {
 				ws.createBtn.Enable()

@@ -161,23 +161,23 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 				var tempList []core.Question
 				tempList = make([]core.Question, 0)
 
-			switch practiceMode {
-			case "错题练习":
-				state.SetsMu.Lock()
-				for _, q := range state.Questions {
-					if isWrong, exists := state.WrongSet[q.ID]; exists && isWrong {
-						tempList = append(tempList, q)
+				switch practiceMode {
+				case "错题练习":
+					state.SetsMu.Lock()
+					for _, q := range state.Questions {
+						if isWrong, exists := state.WrongSet[q.ID]; exists && isWrong {
+							tempList = append(tempList, q)
+						}
 					}
-				}
-				state.SetsMu.Unlock()
-			case "收藏练习":
-				state.SetsMu.Lock()
-				for _, q := range state.Questions {
-					if isFav, exists := state.FavSet[q.ID]; exists && isFav {
-						tempList = append(tempList, q)
+					state.SetsMu.Unlock()
+				case "收藏练习":
+					state.SetsMu.Lock()
+					for _, q := range state.Questions {
+						if isFav, exists := state.FavSet[q.ID]; exists && isFav {
+							tempList = append(tempList, q)
+						}
 					}
-				}
-				state.SetsMu.Unlock()
+					state.SetsMu.Unlock()
 				default:
 					tempList = state.Questions
 				}
@@ -201,6 +201,7 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 					})
 				}
 
+				state.ModeMu.Lock()
 				if state.Title != "" {
 					state.ModeIndices[state.Title] = state.Index
 				}
@@ -208,29 +209,33 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 				state.CurrentList = filteredList
 				state.Title = fmt.Sprintf("%s - %s", practiceMode, typeStr)
 
-				if len(state.CurrentList) == 0 && practiceMode != "修正题目" {
+				empty := len(state.CurrentList) == 0 && practiceMode != "修正题目"
+				if !empty {
+					state.Index = state.ModeIndices[state.Title]
+
+					if state.Index >= len(state.CurrentList) {
+						state.Index = 0
+						if len(state.CurrentList) > 0 {
+							state.Index = len(state.CurrentList) - 1
+						}
+					}
+
+					if state.ModeRecords == nil {
+						state.ModeRecords = make(map[string]map[string]string)
+					}
+					if state.ModeRecords[state.Title] == nil {
+						state.ModeRecords[state.Title] = make(map[string]string)
+					}
+					state.PracticeRecordsMu.Lock()
+					state.PracticeRecords = state.ModeRecords[state.Title]
+					state.PracticeRecordsMu.Unlock()
+				}
+				state.ModeMu.Unlock()
+
+				if empty {
 					customElements.ShowCustomInformation("提示", "该题型下没有题目", w)
 					return
 				}
-
-				state.Index = state.ModeIndices[state.Title]
-
-				if state.Index >= len(state.CurrentList) {
-					state.Index = 0
-					if len(state.CurrentList) > 0 {
-						state.Index = len(state.CurrentList) - 1
-					}
-				}
-
-				if state.ModeRecords == nil {
-					state.ModeRecords = make(map[string]map[string]string)
-				}
-				if state.ModeRecords[state.Title] == nil {
-					state.ModeRecords[state.Title] = make(map[string]string)
-				}
-				state.PracticeRecordsMu.Lock()
-				state.PracticeRecords = state.ModeRecords[state.Title]
-				state.PracticeRecordsMu.Unlock()
 
 				ShowPractice(w, state, func(win fyne.Window, st *core.AppState) {
 					ShowTypeSelection(win, st, practiceMode, backToHome)

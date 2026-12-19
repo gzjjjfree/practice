@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"github.com/gzjjjfree/practice/parser"
 )
@@ -30,25 +31,6 @@ func (c *APIClient) Login(username, password string) (*LoginData, error) {
 	return data, nil
 }
 
-// Logout performs user logout.
-func (c *APIClient) Logout() error {
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-
-	if err := c.doRequest("POST", "/auth/logout", nil, &resp); err != nil {
-		return err
-	}
-
-	if resp.Code != 0 {
-		return newServerCodeError("/auth/logout", resp.Code, resp.Msg)
-	}
-
-	c.SetToken("")
-	return nil
-}
-
 // FetchBankList retrieves the list of available question banks.
 func (c *APIClient) FetchBankList() ([]ServerBankItem, error) {
 	var resp BankListResp
@@ -62,24 +44,6 @@ func (c *APIClient) FetchBankList() ([]ServerBankItem, error) {
 	}
 
 	return resp.Data, nil
-}
-
-// DownloadBank downloads a complete question bank from server.
-func (c *APIClient) DownloadBank(bankID int) (*ServerBankData, error) {
-	req := BankDownloadReq{
-		BankID: bankID,
-	}
-	var resp BankDownloadResp
-
-	if err := c.doRequest("GET", fmt.Sprintf("/banks/%d", req.BankID), nil, &resp); err != nil {
-		return nil, err
-	}
-
-	if resp.Code != 0 {
-		return nil, newServerCodeError(fmt.Sprintf("/banks/%d", req.BankID), resp.Code, resp.Msg)
-	}
-
-	return &resp.Data, nil
 }
 
 // fetchBankExportRaw performs the shared GET /banks/{bank_id}/export request:
@@ -143,24 +107,6 @@ func (c *APIClient) DownloadServerBankForExam(bankID int) (*ServerBankData, erro
 	return &sbd, nil
 }
 
-// CreateExamSession creates a new exam session.
-func (c *APIClient) CreateExamSession(examTemplateID int) (*ExamSessionData, error) {
-	req := ExamCreateReq{
-		ExamTemplateID: examTemplateID,
-	}
-	var resp ExamCreateResp
-
-	if err := c.doRequest("POST", "/templates", req, &resp); err != nil {
-		return nil, err
-	}
-
-	if resp.Code != 0 {
-		return nil, newServerCodeError("/templates", resp.Code, resp.Msg)
-	}
-
-	return &resp.Data, nil
-}
-
 // SubmitExam submits exam answers and gets results.
 func (c *APIClient) SubmitExam(examSessionID string, answers map[string]string) (*ExamResult, error) {
 	req := ExamSubmitReq{
@@ -178,24 +124,6 @@ func (c *APIClient) SubmitExam(examSessionID string, answers map[string]string) 
 	}
 
 	return &resp.Data, nil
-}
-
-// UploadWrongSet uploads the user's wrong-set to server.
-func (c *APIClient) UploadWrongSet(wrongQuestions []WrongQuestionItem) error {
-	req := WrongSetUploadReq{
-		WrongQuestions: wrongQuestions,
-	}
-	var resp WrongSetUploadResp
-
-	if err := c.doRequest("POST", "/wrongset/upload", req, &resp); err != nil {
-		return err
-	}
-
-	if resp.Code != 0 {
-		return newServerCodeError("/wrongset/upload", resp.Code, resp.Msg)
-	}
-
-	return nil
 }
 
 // ==================== 用户列表（管理员推送考试用） ====================
@@ -270,21 +198,24 @@ func (c *APIClient) PushExam(templateID int, targetUserIDs []int) error {
 
 // ==================== 我的考试（普通用户） ====================
 
-// GetMyExams retrieves the current user's assigned exams.
-func (c *APIClient) GetMyExams() ([]MyExamItem, error) {
+// GetMyExams retrieves the current user's assigned exams with pagination.
+func (c *APIClient) GetMyExams(limit, offset int) ([]MyExamItem, int, error) {
 	var resp MyExamResp
+	if limit == 0 {
+		limit = 50
+	}
 
-	endpoint := "/my-exams?limit=50&offset=0"
+	endpoint := fmt.Sprintf("/my-exams?limit=%d&offset=%d", limit, offset)
 
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if resp.Code != 0 {
-		return nil, newServerCodeError("/my-exams", resp.Code, resp.Msg)
+		return nil, 0, newServerCodeError("/my-exams", resp.Code, resp.Msg)
 	}
 
-	return resp.Data, nil
+	return resp.Data, resp.Total, nil
 }
 
 // StartMyExam starts an exam and returns the question session.
@@ -366,9 +297,14 @@ func (c *APIClient) FetchUsers(limit, offset int) ([]UserItem, int, error) {
 	}
 
 	// Parse the data as []UserItem
-	dataBytes, _ := json.Marshal(resp.Data)
+	dataBytes, err := json.Marshal(resp.Data)
+	if err != nil {
+		return nil, 0, newParseError("/users", err)
+	}
 	var users []UserItem
-	json.Unmarshal(dataBytes, &users)
+	if err := json.Unmarshal(dataBytes, &users); err != nil {
+		return nil, 0, newParseError("/users", err)
+	}
 
 	return users, resp.Total, nil
 }
@@ -396,9 +332,14 @@ func (c *APIClient) FetchAdmins(limit, offset int) ([]UserItem, int, error) {
 		return nil, 0, newServerCodeError("/admins", resp.Code, resp.Msg)
 	}
 
-	dataBytes, _ := json.Marshal(resp.Data)
+	dataBytes, err := json.Marshal(resp.Data)
+	if err != nil {
+		return nil, 0, newParseError("/admins", err)
+	}
 	var admins []UserItem
-	json.Unmarshal(dataBytes, &admins)
+	if err := json.Unmarshal(dataBytes, &admins); err != nil {
+		return nil, 0, newParseError("/admins", err)
+	}
 
 	return admins, resp.Total, nil
 }
@@ -464,10 +405,10 @@ func (c *APIClient) FetchBanksList(bankName, category string, limit, offset int)
 
 	query := fmt.Sprintf("?limit=%d&offset=%d", limit, offset)
 	if bankName != "" {
-		query += "&bank_name=" + bankName
+		query += "&bank_name=" + url.QueryEscape(bankName)
 	}
 	if category != "" {
-		query += "&category=" + category
+		query += "&category=" + url.QueryEscape(category)
 	}
 
 	if err := c.doRequest("GET", "/banks"+query, nil, &resp); err != nil {
@@ -478,9 +419,14 @@ func (c *APIClient) FetchBanksList(bankName, category string, limit, offset int)
 		return nil, 0, newServerCodeError("/banks", resp.Code, resp.Msg)
 	}
 
-	dataBytes, _ := json.Marshal(resp.Data)
+	dataBytes, err := json.Marshal(resp.Data)
+	if err != nil {
+		return nil, 0, newParseError("/banks", err)
+	}
 	var banks []BankItem
-	json.Unmarshal(dataBytes, &banks)
+	if err := json.Unmarshal(dataBytes, &banks); err != nil {
+		return nil, 0, newParseError("/banks", err)
+	}
 
 	return banks, resp.Total, nil
 }
@@ -500,22 +446,6 @@ func (c *APIClient) CreateBank(req CreateBankReq) (int, error) {
 	return resp.Data.BankID, nil
 }
 
-// UpdateBank updates an existing question bank.
-func (c *APIClient) UpdateBank(bankID int, req CreateBankReq) error {
-	var resp BankUpdateResp
-	endpoint := fmt.Sprintf("/banks/%d", bankID)
-
-	if err := c.doRequest("PUT", endpoint, req, &resp); err != nil {
-		return err
-	}
-
-	if resp.Code != 0 {
-		return newServerCodeError(endpoint, resp.Code, resp.Msg)
-	}
-
-	return nil
-}
-
 // DeleteBank deletes a question bank by display_name and owner_username.
 func (c *APIClient) DeleteBank(displayName, ownerUsername string) error {
 	var resp BankDeleteResp
@@ -533,109 +463,6 @@ func (c *APIClient) DeleteBank(displayName, ownerUsername string) error {
 	}
 
 	return nil
-}
-
-// ==================== 题目管理 ====================
-
-// FetchQuestions retrieves the list of questions with pagination and filters.
-func (c *APIClient) FetchQuestions(bankID int, content, questionType, difficulty string, limit, offset int) ([]QuestionItem, int, error) {
-	var resp PaginatedResp
-	if limit == 0 {
-		limit = 50
-	}
-	if offset == 0 {
-		offset = 0
-	}
-
-	query := fmt.Sprintf("?limit=%d&offset=%d", limit, offset)
-	if content != "" {
-		query += "&content=" + content
-	}
-	if questionType != "" {
-		query += "&question_type=" + questionType
-	}
-	if difficulty != "" {
-		query += "&difficulty=" + difficulty
-	}
-
-	endpoint := fmt.Sprintf("/banks/%d/questions%s", bankID, query)
-
-	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
-		return nil, 0, err
-	}
-
-	if resp.Code != 0 {
-		return nil, 0, newServerCodeError(endpoint, resp.Code, resp.Msg)
-	}
-
-	dataBytes, _ := json.Marshal(resp.Data)
-	var questions []QuestionItem
-	json.Unmarshal(dataBytes, &questions)
-
-	return questions, resp.Total, nil
-}
-
-// CreateQuestion adds a new question to a bank.
-func (c *APIClient) CreateQuestion(bankID int, req CreateQuestionReq) (int, error) {
-	var resp QuestionCreateResp
-	endpoint := fmt.Sprintf("/banks/%d/questions", bankID)
-
-	if err := c.doRequest("POST", endpoint, req, &resp); err != nil {
-		return 0, err
-	}
-
-	if resp.Code != 0 {
-		return 0, newServerCodeError(endpoint, resp.Code, resp.Msg)
-	}
-
-	return resp.Data.QuestionID, nil
-}
-
-// UpdateQuestion updates an existing question.
-func (c *APIClient) UpdateQuestion(bankID, questionID int, req CreateQuestionReq) error {
-	var resp QuestionUpdateResp
-	endpoint := fmt.Sprintf("/banks/%d/questions/%d", bankID, questionID)
-
-	if err := c.doRequest("PUT", endpoint, req, &resp); err != nil {
-		return err
-	}
-
-	if resp.Code != 0 {
-		return newServerCodeError(endpoint, resp.Code, resp.Msg)
-	}
-
-	return nil
-}
-
-// DeleteQuestion deletes a question from a bank.
-func (c *APIClient) DeleteQuestion(bankID, questionID int) error {
-	var resp QuestionDeleteResp
-	endpoint := fmt.Sprintf("/banks/%d/questions/%d", bankID, questionID)
-
-	if err := c.doRequest("DELETE", endpoint, nil, &resp); err != nil {
-		return err
-	}
-
-	if resp.Code != 0 {
-		return newServerCodeError(endpoint, resp.Code, resp.Msg)
-	}
-
-	return nil
-}
-
-// BatchImportQuestions batch imports questions to a bank.
-func (c *APIClient) BatchImportQuestions(req BatchImportQuestionsReq) (*ImportResult, error) {
-	var resp BatchImportQuestionsResp
-
-	if err := c.doRequest("POST", "/banks/import", req, &resp); err != nil {
-		return nil, err
-	}
-
-	if resp.Code != 0 {
-		return nil, newServerCodeError("/banks/import", resp.Code, resp.Msg)
-	}
-
-	return &resp.Data, nil
 }
 
 // ==================== 考试模板管理 ====================
@@ -659,9 +486,14 @@ func (c *APIClient) FetchTemplates(limit, offset int) ([]TemplateItem, int, erro
 		return nil, 0, newServerCodeError("/templates", resp.Code, resp.Msg)
 	}
 
-	dataBytes, _ := json.Marshal(resp.Data)
+	dataBytes, err := json.Marshal(resp.Data)
+	if err != nil {
+		return nil, 0, newParseError("/templates", err)
+	}
 	var templates []TemplateItem
-	json.Unmarshal(dataBytes, &templates)
+	if err := json.Unmarshal(dataBytes, &templates); err != nil {
+		return nil, 0, newParseError("/templates", err)
+	}
 
 	return templates, resp.Total, nil
 }
@@ -741,7 +573,7 @@ func (c *APIClient) CancelExam(req CancelExamReq) (*CancelData, error) {
 func (c *APIClient) ExportResults(templateID, examID int, format string) ([]ExportResultItem, error) {
 	var resp ExportResultsResp
 
-	query := fmt.Sprintf("?format=%s", format)
+	query := fmt.Sprintf("?format=%s", url.QueryEscape(format))
 	if templateID != 0 {
 		query += "&template_id=" + fmt.Sprintf("%d", templateID)
 	} else if examID != 0 {
@@ -791,9 +623,9 @@ func (c *APIClient) FetchBanksByOwner(owner, bankName string, limit, offset int)
 		offset = 0
 	}
 
-	query := fmt.Sprintf("?owner=%s&limit=%d&offset=%d", owner, limit, offset)
+	query := fmt.Sprintf("?owner=%s&limit=%d&offset=%d", url.QueryEscape(owner), limit, offset)
 	if bankName != "" {
-		query += "&bank_name=" + bankName
+		query += "&bank_name=" + url.QueryEscape(bankName)
 	}
 
 	if err := c.doRequest("GET", "/banks/owner"+query, nil, &resp); err != nil {
@@ -804,10 +636,13 @@ func (c *APIClient) FetchBanksByOwner(owner, bankName string, limit, offset int)
 		return nil, 0, newServerCodeError("/banks/owner", resp.Code, resp.Msg)
 	}
 
-	dataBytes, _ := json.Marshal(resp.Data)
+	dataBytes, err := json.Marshal(resp.Data)
+	if err != nil {
+		return nil, 0, newParseError("/banks/owner", err)
+	}
 	var banks []BankItem
 	if err := json.Unmarshal(dataBytes, &banks); err != nil {
-		return nil, 0, fmt.Errorf("failed to parse banks: %v", err)
+		return nil, 0, newParseError("/banks/owner", err)
 	}
 
 	return banks, resp.Total, nil
@@ -875,9 +710,14 @@ func (c *APIClient) LoadLoginLogs(limit, offset int) ([]LoginLogItem, int, error
 		return nil, 0, newServerCodeError("/login-logs", resp.Code, resp.Msg)
 	}
 
-	dataBytes, _ := json.Marshal(resp.Data)
+	dataBytes, err := json.Marshal(resp.Data)
+	if err != nil {
+		return nil, 0, newParseError("/login-logs", err)
+	}
 	var logs []LoginLogItem
-	json.Unmarshal(dataBytes, &logs)
+	if err := json.Unmarshal(dataBytes, &logs); err != nil {
+		return nil, 0, newParseError("/login-logs", err)
+	}
 
 	return logs, resp.Total, nil
 }

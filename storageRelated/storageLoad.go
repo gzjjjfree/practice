@@ -469,8 +469,10 @@ func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 // LoadPracticeRecordsFromLocal loads ModeRecords and ModeIndices from disk.
 func LoadPracticeRecordsFromLocal(state *core.AppState) {
 	if state.CurrentFileName == "" {
+		state.ModeMu.Lock()
 		state.ModeRecords = make(map[string]map[string]string)
 		state.ModeIndices = make(map[string]int)
+		state.ModeMu.Unlock()
 		return
 	}
 
@@ -480,13 +482,16 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 
 	bytesData, err := ReadFileWithChecksum(absolutePath)
 	if err != nil {
+		state.ModeMu.Lock()
 		state.ModeRecords = make(map[string]map[string]string)
 		state.ModeIndices = make(map[string]int)
+		state.ModeMu.Unlock()
 		return
 	}
 
 	var storageData PracticeStorageData
 	err = json.Unmarshal(bytesData, &storageData)
+	state.ModeMu.Lock()
 	if err == nil && storageData.Records != nil {
 		state.ModeRecords = storageData.Records
 		if storageData.Indices != nil {
@@ -517,4 +522,5 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 	if state.Title != "" && state.ModeIndices != nil {
 		state.Index = state.ModeIndices[state.Title]
 	}
+	state.ModeMu.Unlock()
 }
