@@ -30,7 +30,8 @@ func SaveFavSetToDisk(state *core.AppState) {
 	saveSetNoLock(state, "收藏集", state.FavSet)
 }
 
-// saveSetNoLock is an internal helper that writes the wrong-set/fav-set without acquiring lock.
+// saveSetNoLock writes the wrong-set/fav-set to disk. The set is snapshotted under
+// state.SetsMu so concurrent UI mutations cannot race with iteration; file IO runs unlocked.
 func saveSetNoLock(state *core.AppState, suffix string, currentSet map[string]bool) {
 	if state.CurrentFileName == "" {
 		return
@@ -40,6 +41,7 @@ func saveSetNoLock(state *core.AppState, suffix string, currentSet map[string]bo
 	storageDir := GetStorageDir()
 	absolutePath := filepath.Join(storageDir, fileName)
 
+	state.SetsMu.Lock()
 	var idList []int
 	for idStr, active := range currentSet {
 		if active {
@@ -48,6 +50,7 @@ func saveSetNoLock(state *core.AppState, suffix string, currentSet map[string]bo
 			}
 		}
 	}
+	state.SetsMu.Unlock()
 
 	jsonData, err := json.Marshal(idList)
 	if err != nil {
@@ -76,7 +79,9 @@ func HandleUserSelectOption(state *core.AppState, q core.Question, selectedAnswe
 		isCorrect := core.IsAnswerCorrect(selectedAnswer, q)
 
 		if !isCorrect {
+			state.SetsMu.Lock()
 			state.WrongSet[q.ID] = true
+			state.SetsMu.Unlock()
 		}
 	}
 	state.PracticeRecordsMu.Unlock()

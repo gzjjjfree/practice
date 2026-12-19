@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -23,6 +24,69 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/parser"
 )
+
+// bankCacheEntry caches a parsed BankData together with the file identity it was
+// read from, so repeated lookups (list rendering, bank switching) skip re-reading
+// and re-unmarshalling unchanged files.
+type bankCacheEntry struct {
+	modTime     time.Time
+	size        int64
+	displayName string
+	// data is shared READ-ONLY: callers must not mutate the returned *parser.BankData.
+	data *parser.BankData
+}
+
+const maxBankCacheEntries = 32
+
+var (
+	bankCacheMu sync.Mutex
+	bankCache   = make(map[string]bankCacheEntry)
+)
+
+// loadBankDataCached reads and parses the bank JSON at absPath, reusing a cached
+// parse while the file's modTime and size are unchanged. Returns an error when the
+// file is missing or unparseable; the cached entry is only stored on full success.
+func loadBankDataCached(absPath string) (*parser.BankData, error) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, err
+	}
+
+	bankCacheMu.Lock()
+	if e, ok := bankCache[absPath]; ok && e.modTime.Equal(info.ModTime()) && e.size == info.Size() {
+		cached := e.data
+		bankCacheMu.Unlock()
+		return cached, nil
+	}
+	bankCacheMu.Unlock()
+
+	bytesData, err := ReadFileWithChecksum(absPath)
+	if err != nil {
+		return nil, err
+	}
+	var bankData parser.BankData
+	if err := json.Unmarshal(bytesData, &bankData); err != nil {
+		return nil, err
+	}
+
+	bankCacheMu.Lock()
+	// Trim oldest entries when the cache exceeds its bound (banks are few; this only
+	// guards against unbounded growth across long sessions with many distinct banks).
+	if len(bankCache) >= maxBankCacheEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, e := range bankCache {
+			if oldestKey == "" || e.modTime.Before(oldestTime) {
+				oldestKey, oldestTime = k, e.modTime
+			}
+		}
+		delete(bankCache, oldestKey)
+	}
+	bankCache[absPath] = bankCacheEntry{modTime: info.ModTime(), size: info.Size(), displayName: bankData.DisplayName, data: &bankData}
+	bankCacheMu.Unlock()
+
+	return &bankData, nil
+}
 
 // RefreshLocalFilesList 扫描本地沙盒目录中的 .json 题库文件，更新已存储文件列表。
 func RefreshLocalFilesList(state *core.AppState) {
@@ -63,7 +127,16 @@ func RefreshLocalFilesList(state *core.AppState) {
 			parts := strings.Split(name, "_")
 			if len(parts) >= 3 {
 				tsStr := parts[len(parts)-1]
-				ts, _ := strconv.ParseInt(tsStr, 10, 64)
+				ts, err := strconv.ParseInt(tsStr, 10, 64)
+				if err != nil {
+					// 文件名末段不是数字（如题库名本身含下划线）时，回退到文件真实修改时间，
+					// 避免 ts=0 导致排序错乱。
+					if fi, ferr := f.Info(); ferr == nil {
+						ts = fi.ModTime().UnixNano() / int64(time.Millisecond)
+					} else {
+						ts = time.Now().UnixNano() / int64(time.Millisecond)
+					}
+				}
 				fileList = append(fileList, FileInfo{Key: name, Timestamp: ts})
 			} else {
 				fileList = append(fileList, FileInfo{Key: name, Timestamp: time.Now().UnixNano() / int64(time.Millisecond)})
@@ -83,18 +156,12 @@ func RefreshLocalFilesList(state *core.AppState) {
 	state.StoredFiles = finalKeys
 }
 
-// GetBankDisplayName 获取题库的显示名称（优先从本地 JSON 文件中读取 DisplayName，若不存在或失败则回退到 ExtractFileName）
+// GetBankDisplayName 获取题库的显示名称（优先从缓存/本地 JSON 中读取 DisplayName，若不存在或失败则回退到 ExtractFileName）。
 func GetBankDisplayName(storageKey string) string {
 	storageDir := GetStorageDir()
 	absoluteReadPath := filepath.Join(storageDir, storageKey+".json")
-	bytesData, err := ReadFileWithChecksum(absoluteReadPath)
-	if err == nil {
-		var bankData parser.BankData
-		if err := json.Unmarshal(bytesData, &bankData); err == nil {
-			if bankData.DisplayName != "" {
-				return bankData.DisplayName
-			}
-		}
+	if bankData, err := loadBankDataCached(absoluteReadPath); err == nil && bankData.DisplayName != "" {
+		return bankData.DisplayName
 	}
 	return parser.ExtractFileName(storageKey)
 }
@@ -107,20 +174,14 @@ func LoadAndRenderBank(w fyne.Window, state *core.AppState, targetKey string) {
 	storageDir := GetStorageDir()
 	absoluteReadPath := filepath.Join(storageDir, targetKey+".json")
 
-	bytesData, err := ReadFileWithChecksum(absoluteReadPath)
-	if err == nil {
-		var bankData parser.BankData
-		if err := json.Unmarshal(bytesData, &bankData); err == nil {
-			if bankData.DisplayName != "" {
-				state.CurrentFileName = bankData.DisplayName
-			}
-			core.SyncQuestionsToState(state, &bankData)
-			LoadRecordsForCurrentBank(state)
-			LoadPracticeRecordsFromLocal(state)
-			fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", state.CurrentStorageKey)
-		} else {
-			fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", "")
+	if bankData, err := loadBankDataCached(absoluteReadPath); err == nil {
+		if bankData.DisplayName != "" {
+			state.CurrentFileName = bankData.DisplayName
 		}
+		core.SyncQuestionsToState(state, bankData)
+		LoadRecordsForCurrentBank(state)
+		LoadPracticeRecordsFromLocal(state)
+		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", state.CurrentStorageKey)
 	} else {
 		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", "")
 	}
@@ -351,30 +412,6 @@ func GenerateUniqueBankFileName(storageDir string, originalFileName string) stri
 	return fileName
 }
 
-// GenerateNewStorageKey 生成新的存储键
-func GenerateNewStorageKey(storageDir string, humanName string, fileExtPrefix string) string {
-	ext := filepath.Ext(humanName)
-	baseName := strings.TrimSuffix(humanName, ext)
-
-	for counter := 1; ; counter++ {
-		testFileName := fmt.Sprintf("%s(%d)%s", baseName, counter, ext)
-		testKey := fmt.Sprintf("%sData_%s_%d", fileExtPrefix, testFileName, time.Now().UnixMilli())
-
-		exists := false
-		files, _ := os.ReadDir(storageDir)
-		for _, f := range files {
-			if !f.IsDir() && f.Name() == testKey+".json" {
-				exists = true
-				break
-			}
-		}
-
-		if !exists {
-			return testKey
-		}
-	}
-}
-
 // OverwriteExistingBankFiles 覆盖现有的题库文件
 func OverwriteExistingBankFiles(storageDir string, oldFileNames []string) error {
 	for _, oldName := range oldFileNames {
@@ -394,8 +431,12 @@ func showConflictDialog(w fyne.Window, fileName string, onChoice func(isNewAlias
 
 // LoadRecordsForCurrentBank loads both wrong set and favorite set for the current bank.
 func LoadRecordsForCurrentBank(state *core.AppState) {
-	state.WrongSet = LoadSetFromLocal(state, "错题集")
-	state.FavSet = LoadSetFromLocal(state, "收藏集")
+	wrong := LoadSetFromLocal(state, "错题集")
+	fav := LoadSetFromLocal(state, "收藏集")
+	state.SetsMu.Lock()
+	state.WrongSet = wrong
+	state.FavSet = fav
+	state.SetsMu.Unlock()
 }
 
 // LoadSetFromLocal loads a set from the corresponding JSON file.

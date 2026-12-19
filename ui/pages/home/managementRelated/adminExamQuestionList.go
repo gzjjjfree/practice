@@ -99,7 +99,6 @@ func enforceTypeLimit(q *core.Question, selectedMap map[string]bool, ws *AdminEx
 	}
 
 	if currentCount >= required {
-		fmt.Printf("[TYPE_LIMIT] %s 选择数量已达上限 (%d/%d)，阻止继续选择\n", q.Type, currentCount, required)
 		return false
 	}
 

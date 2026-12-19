@@ -414,8 +414,6 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 	}
 
 	summaryStr := strings.Join(summaryItems, "\n\n")
-	fmt.Printf("[CONFIRM_PAGE] summaryItems: %v\n", summaryItems)
-	fmt.Printf("[CONFIRM_PAGE] summaryStr: %q\n", summaryStr)
 
 	summaryLbl := widget.NewLabel(summaryStr)
 	summaryLbl.Alignment = fyne.TextAlignCenter

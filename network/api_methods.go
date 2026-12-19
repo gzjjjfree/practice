@@ -26,7 +26,7 @@ func (c *APIClient) Login(username, password string) (*LoginData, error) {
 		return nil, newServerCodeError("/auth/login", resp.Code, resp.Msg)
 	}
 	data := &resp.Data
-	c.token = data.Token
+	c.SetToken(data.Token)
 	return data, nil
 }
 
@@ -45,7 +45,7 @@ func (c *APIClient) Logout() error {
 		return newServerCodeError("/auth/logout", resp.Code, resp.Msg)
 	}
 
-	c.token = ""
+	c.SetToken("")
 	return nil
 }
 
@@ -89,7 +89,7 @@ func (c *APIClient) DownloadBank(bankID int) (*ServerBankData, error) {
 func (c *APIClient) fetchBankExportRaw(bankID int) (json.RawMessage, error) {
 	endpoint := fmt.Sprintf("/banks/%d/export", bankID)
 	req, _ := http.NewRequest("GET", BaseURL+endpoint, nil)
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+c.GetToken())
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -236,24 +236,9 @@ func (c *APIClient) CreateExamTemplate(req CreateExamTemplateReq) (*ExamTemplate
 func (c *APIClient) CreateAndPushExam(req CreateAndPushReq) (*CreateAndPushData, error) {
 	var resp CreateAndPushResp
 
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM] ========== 创建并推送考试 ==========\n")
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM] REQUEST: POST /templates/create-and-push\n")
-	if reqBytes, err := json.MarshalIndent(req, "", "  "); err == nil {
-		fmt.Printf("[API_CREATE_AND_PUSH_EXAM] Request Body:\n%s\n", string(reqBytes))
-	} else {
-		fmt.Printf("[API_CREATE_AND_PUSH_EXAM] Request Body (raw): %+v\n", req)
-	}
-
 	if err := c.doRequest("POST", "/templates/create-and-push", req, &resp); err != nil {
-		fmt.Printf("[API_CREATE_AND_PUSH_EXAM] doRequest error: %v\n", err)
 		return nil, err
 	}
-
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM] 服务器响应:\n")
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM]   Msg    = %q\n", resp.Msg)
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM]   Data   = %+v\n", resp.Data)
-	fmt.Printf("[API_CREATE_AND_PUSH_EXAM] ========== 创建并推送考试结束 ==========\n")
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError("/templates/create-and-push", resp.Code, resp.Msg)
@@ -272,23 +257,9 @@ func (c *APIClient) PushExam(templateID int, targetUserIDs []int) error {
 	}
 	var resp PushExamResp
 
-	fmt.Printf("[API_PUSH_EXAM] ========== 推送考试 ==========\n")
-	fmt.Printf("[API_PUSH_EXAM] REQUEST: POST /templates/push\n")
-	if reqBytes, err := json.MarshalIndent(req, "", "  "); err == nil {
-		fmt.Printf("[API_PUSH_EXAM] Request Body:\n%s\n", string(reqBytes))
-	} else {
-		fmt.Printf("[API_PUSH_EXAM] Request Body (raw): %+v\n", req)
-	}
-
 	if err := c.doRequest("POST", "/templates/push", req, &resp); err != nil {
-		fmt.Printf("[API_PUSH_EXAM] doRequest error: %v\n", err)
 		return err
 	}
-
-	fmt.Printf("[API_PUSH_EXAM] 服务器响应:\n")
-	fmt.Printf("[API_PUSH_EXAM]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_PUSH_EXAM]   Msg    = %q\n", resp.Msg)
-	fmt.Printf("[API_PUSH_EXAM] ========== 推送考试结束 ==========\n")
 
 	if resp.Code != 0 {
 		return newServerCodeError("/templates/push", resp.Code, resp.Msg)
@@ -303,24 +274,11 @@ func (c *APIClient) PushExam(templateID int, targetUserIDs []int) error {
 func (c *APIClient) GetMyExams() ([]MyExamItem, error) {
 	var resp MyExamResp
 
-	fmt.Printf("[API_GET_MY_EXAMS] ========== 获取我的考试列表 ==========\n")
 	endpoint := "/my-exams?limit=50&offset=0"
-	fmt.Printf("[API_GET_MY_EXAMS] REQUEST: GET %s\n", BaseURL+endpoint)
 
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
-		fmt.Printf("[API_GET_MY_EXAMS] doRequest error: %v\n", err)
 		return nil, err
 	}
-
-	fmt.Printf("[API_GET_MY_EXAMS] 服务器响应:\n")
-	fmt.Printf("[API_GET_MY_EXAMS]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_GET_MY_EXAMS]   Msg    = %q\n", resp.Msg)
-	if dataBytes, err := json.MarshalIndent(resp.Data, "", "  "); err == nil {
-		fmt.Printf("[API_GET_MY_EXAMS]   Data   = %s\n", string(dataBytes))
-	} else {
-		fmt.Printf("[API_GET_MY_EXAMS]   Data   = %+v\n", resp.Data)
-	}
-	fmt.Printf("[API_GET_MY_EXAMS] ========== 获取我的考试列表结束 ==========\n")
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError("/my-exams", resp.Code, resp.Msg)
@@ -336,24 +294,9 @@ func (c *APIClient) StartMyExam(examID int) (*ExamSessionData, error) {
 	}
 	var resp StartExamResp
 
-	fmt.Printf("[API_START_MY_EXAM] ========== 开始考试 ==========\n")
-	fmt.Printf("[API_START_MY_EXAM] REQUEST: POST /my-exams/start\n")
-	if reqBytes, err := json.MarshalIndent(req, "", "  "); err == nil {
-		fmt.Printf("[API_START_MY_EXAM] Request Body:\n%s\n", string(reqBytes))
-	} else {
-		fmt.Printf("[API_START_MY_EXAM] Request Body (raw): %+v\n", req)
-	}
-
 	if err := c.doRequest("POST", "/my-exams/start", req, &resp); err != nil {
-		fmt.Printf("[API_START_MY_EXAM] doRequest error: %v\n", err)
 		return nil, err
 	}
-
-	fmt.Printf("[API_START_MY_EXAM] 服务器响应:\n")
-	fmt.Printf("[API_START_MY_EXAM]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_START_MY_EXAM]   Msg    = %q\n", resp.Msg)
-	fmt.Printf("[API_START_MY_EXAM]   Data   = %+v\n", resp.Data)
-	fmt.Printf("[API_START_MY_EXAM] ========== 开始考试结束 ==========\n")
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError("/my-exams/start", resp.Code, resp.Msg)
@@ -370,28 +313,9 @@ func (c *APIClient) SubmitMyExam(examSessionID string, answers map[string]string
 	}
 	var resp SubmitMyExamResp
 
-	fmt.Printf("[API_SUBMIT_MY_EXAM] ========== 提交我的考试 ==========\n")
-	fmt.Printf("[API_SUBMIT_MY_EXAM] REQUEST: POST /my-exams/submit\n")
-	if reqBytes, err := json.MarshalIndent(req, "", "  "); err == nil {
-		fmt.Printf("[API_SUBMIT_MY_EXAM] Request Body:\n%s\n", string(reqBytes))
-	} else {
-		fmt.Printf("[API_SUBMIT_MY_EXAM] Request Body (raw): %+v\n", req)
-	}
-
 	if err := c.doRequest("POST", "/my-exams/submit", req, &resp); err != nil {
-		fmt.Printf("[API_SUBMIT_MY_EXAM] doRequest error: %v\n", err)
 		return nil, err
 	}
-
-	fmt.Printf("[API_SUBMIT_MY_EXAM] 服务器响应:\n")
-	fmt.Printf("[API_SUBMIT_MY_EXAM]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_SUBMIT_MY_EXAM]   Msg    = %q\n", resp.Msg)
-	if dataBytes, err := json.MarshalIndent(resp.Data, "", "  "); err == nil {
-		fmt.Printf("[API_SUBMIT_MY_EXAM]   Data   = %s\n", string(dataBytes))
-	} else {
-		fmt.Printf("[API_SUBMIT_MY_EXAM]   Data   = %+v\n", resp.Data)
-	}
-	fmt.Printf("[API_SUBMIT_MY_EXAM] ========== 提交我的考试结束 ==========\n")
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError("/my-exams/submit", resp.Code, resp.Msg)
@@ -417,7 +341,7 @@ func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
 		return nil, newServerCodeError("/auth/refresh", resp.Code, resp.Msg)
 	}
 
-	c.token = resp.Data.Token
+	c.SetToken(resp.Data.Token)
 	return &resp.Data, nil
 }
 
@@ -434,11 +358,9 @@ func (c *APIClient) FetchUsers(limit, offset int) ([]UserItem, int, error) {
 	}
 
 	endpoint := fmt.Sprintf("/users?limit=%d&offset=%d", limit, offset)
-	fmt.Printf("[API_USERS] REQUEST: GET %s\n", BaseURL+endpoint)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
 		return nil, 0, err
 	}
-	fmt.Printf("[API_USERS] RESPONSE: Code=%d, Msg=%q, Total=%d, Data=%+v\n", resp.Code, resp.Msg, resp.Total, resp.Data)
 	if resp.Code != 0 {
 		return nil, 0, newServerCodeError("/users", resp.Code, resp.Msg)
 	}
@@ -467,11 +389,9 @@ func (c *APIClient) FetchAdmins(limit, offset int) ([]UserItem, int, error) {
 	}
 
 	endpoint := fmt.Sprintf("/admins?limit=%d&offset=%d", limit, offset)
-	fmt.Printf("[API_ADMINS] REQUEST: GET %s\n", BaseURL+endpoint)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
 		return nil, 0, err
 	}
-	fmt.Printf("[API_ADMINS] RESPONSE: Code=%d, Msg=%q, Total=%d, Data=%+v\n", resp.Code, resp.Msg, resp.Total, resp.Data)
 	if resp.Code != 0 {
 		return nil, 0, newServerCodeError("/admins", resp.Code, resp.Msg)
 	}
@@ -486,12 +406,10 @@ func (c *APIClient) FetchAdmins(limit, offset int) ([]UserItem, int, error) {
 // CreateUser creates a single user.
 func (c *APIClient) CreateUser(req CreateUserReq) (*UserItem, error) {
 	var resp UserCreateResp
-	fmt.Printf("[API_USERS] REQUEST: POST /users, body={Username:%q, Password:%q, Role:%q}\n", req.Username, req.Password, req.Role)
 
 	if err := c.doRequest("POST", "/users", req, &resp); err != nil {
 		return nil, err
 	}
-	fmt.Printf("[API_USERS] RESPONSE: Code=%d, Msg=%q, Data={UserID:%d, Username:%q, Role:%q}\n", resp.Code, resp.Msg, resp.Data.UserID, resp.Data.Username, resp.Data.Role)
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError("/users", resp.Code, resp.Msg)
@@ -504,12 +422,10 @@ func (c *APIClient) CreateUser(req CreateUserReq) (*UserItem, error) {
 func (c *APIClient) UpdateUser(userID int, req UpdateUserReq) error {
 	var resp UserUpdateResp
 	endpoint := fmt.Sprintf("/users/%d", userID)
-	fmt.Printf("[API_USERS] REQUEST: PUT %s, body={Username:%v, Password:%v, Role:%v}\n", endpoint, req.Username, req.Password, req.Role)
 
 	if err := c.doRequest("PUT", endpoint, req, &resp); err != nil {
 		return err
 	}
-	fmt.Printf("[API_USERS] RESPONSE: Code=%d, Msg=%q\n", resp.Code, resp.Msg)
 
 	if resp.Code != 0 {
 		return newServerCodeError(endpoint, resp.Code, resp.Msg)
@@ -522,12 +438,10 @@ func (c *APIClient) UpdateUser(userID int, req UpdateUserReq) error {
 func (c *APIClient) DeleteUser(userID int) error {
 	var resp UserDeleteResp
 	endpoint := fmt.Sprintf("/users/%d", userID)
-	fmt.Printf("[API_USERS] REQUEST: DELETE %s\n", endpoint)
 
 	if err := c.doRequest("DELETE", endpoint, nil, &resp); err != nil {
 		return err
 	}
-	fmt.Printf("[API_USERS] RESPONSE: Code=%d, Msg=%q\n", resp.Code, resp.Msg)
 
 	if resp.Code != 0 {
 		return newServerCodeError(endpoint, resp.Code, resp.Msg)
@@ -610,13 +524,9 @@ func (c *APIClient) DeleteBank(displayName, ownerUsername string) error {
 		"display_name":   displayName,
 		"owner_username": ownerUsername,
 	}
-	fmt.Printf("[API_DELETE_BANK] REQUEST: DELETE %s, body={display_name:%q, owner_username:%q}\n", endpoint, displayName, ownerUsername)
-
 	if err := c.doRequest("DELETE", endpoint, reqBody, &resp); err != nil {
-		fmt.Printf("[API_DELETE_BANK] RESPONSE: error=%v\n", err)
 		return err
 	}
-	fmt.Printf("[API_DELETE_BANK] RESPONSE: Code=%d, Msg=%q\n", resp.Code, resp.Msg)
 
 	if resp.Code != 0 {
 		return newServerCodeError(endpoint, resp.Code, resp.Msg)
@@ -740,40 +650,18 @@ func (c *APIClient) FetchTemplates(limit, offset int) ([]TemplateItem, int, erro
 		offset = 0
 	}
 
-	fmt.Printf("[API_FETCH_TEMPLATES] ========== 获取考试模板列表 ==========\n")
-	fmt.Printf("[API_FETCH_TEMPLATES] REQUEST: GET /templates?limit=%d&offset=%d\n", limit, offset)
-
 	endpoint := fmt.Sprintf("/templates?limit=%d&offset=%d", limit, offset)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
-		fmt.Printf("[API_FETCH_TEMPLATES] doRequest error: %v\n", err)
 		return nil, 0, err
 	}
 
-	fmt.Printf("[API_FETCH_TEMPLATES] 服务器响应:\n")
-	fmt.Printf("[API_FETCH_TEMPLATES]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_FETCH_TEMPLATES]   Msg    = %q\n", resp.Msg)
-	fmt.Printf("[API_FETCH_TEMPLATES]   Total  = %d\n", resp.Total)
-	fmt.Printf("[API_FETCH_TEMPLATES]   Limit  = %d\n", resp.Limit)
-	fmt.Printf("[API_FETCH_TEMPLATES]   Offset = %d\n", resp.Offset)
-
 	if resp.Code != 0 {
-		fmt.Printf("[API_FETCH_TEMPLATES] ========== 获取考试模板列表失败 ==========\n")
 		return nil, 0, newServerCodeError("/templates", resp.Code, resp.Msg)
 	}
 
 	dataBytes, _ := json.Marshal(resp.Data)
-	fmt.Printf("[API_FETCH_TEMPLATES] 原始数据: %s\n", string(dataBytes))
 	var templates []TemplateItem
 	json.Unmarshal(dataBytes, &templates)
-
-	fmt.Printf("[API_FETCH_TEMPLATES] 模板数量: %d\n", len(templates))
-	for i, tmpl := range templates {
-		fmt.Printf("[API_FETCH_TEMPLATES]   [%d] ID=%d, 名称=%s, 状态=%s, 题目数=%d, 时长=%d分钟, 题型分布={单选:%d, 多选:%d, 判断:%d, 填空:%d, 问答:%d}\n",
-			i+1, tmpl.TemplateID, tmpl.ExamName, tmpl.Status, tmpl.QuestionCount, tmpl.DurationMin,
-			tmpl.QuestionTypeDistribution.SingleChoice, tmpl.QuestionTypeDistribution.MultipleChoice,
-			tmpl.QuestionTypeDistribution.TrueFalse, tmpl.QuestionTypeDistribution.FillBlank, tmpl.QuestionTypeDistribution.Essay)
-	}
-	fmt.Printf("[API_FETCH_TEMPLATES] ========== 获取考试模板列表结束 ==========\n")
 
 	return templates, resp.Total, nil
 }
@@ -782,10 +670,6 @@ func (c *APIClient) FetchTemplates(limit, offset int) ([]TemplateItem, int, erro
 func (c *APIClient) UpdateTemplate(templateID int, req TemplateUpdateReq) error {
 	var resp TemplateUpdateResp
 	endpoint := fmt.Sprintf("/templates/%d", templateID)
-
-	fmt.Printf("[API_TEMPLATE_UPDATE] PUT %s, exam_name=%s, duration=%d, single=%d, multi=%d, judge=%d, blank=%d, essay=%d\n",
-		endpoint, req.ExamName, req.DurationMin,
-		ptrInt(req.SingleCount), ptrInt(req.MultiCount), ptrInt(req.JudgeCount), ptrInt(req.BlankCount), ptrInt(req.EssayCount))
 
 	if err := c.doRequest("PUT", endpoint, req, &resp); err != nil {
 		return err
@@ -881,23 +765,17 @@ func (c *APIClient) ExportResults(templateID, examID int, format string) ([]Expo
 // ImportBanks batch imports question banks to server.
 func (c *APIClient) ImportBanks(req BankImportReq) (*ImportBankData, string, error) {
 	var resp BankImportResp
-	fmt.Printf("[API_IMPORT] REQUEST: POST /banks/import, req={OwnerUsername:%q, Banks count:%d}\n", req.OwnerUsername, len(req.Banks))
 
 	if err := c.doRequest("POST", "/banks/import", req, &resp); err != nil {
-		fmt.Printf("[API_IMPORT] doRequest error: %v\n", err)
 		return nil, "", err
 	}
 
-	fmt.Printf("[API_IMPORT] resp.Code=%d, resp.Msg=%q, resp.Data.Imported=%d, resp.Data.Failed=%d, resp.Data.Errors=%v, resp.Data.Duplicates=%v\n", resp.Code, resp.Msg, resp.Data.Imported, resp.Data.Failed, resp.Data.Errors, resp.Data.Duplicates)
-
 	if resp.Code != 0 {
 		err := newServerCodeError("/banks/import", resp.Code, resp.Msg)
-		fmt.Printf("[API_IMPORT] code != 0, returning error: %v\n", err)
 		// Still return resp.Data so caller can access Duplicates
 		return &resp.Data, resp.Msg, err
 	}
 
-	fmt.Printf("[API_IMPORT] success, returning data\n")
 	return &resp.Data, resp.Msg, nil
 }
 
@@ -918,14 +796,9 @@ func (c *APIClient) FetchBanksByOwner(owner, bankName string, limit, offset int)
 		query += "&bank_name=" + bankName
 	}
 
-	fmt.Printf("[API_FETCH_BANKS] endpoint=/banks/owner%s, owner=%s\n", query, owner)
-
 	if err := c.doRequest("GET", "/banks/owner"+query, nil, &resp); err != nil {
-		fmt.Printf("[API_FETCH_BANKS] doRequest error: %v\n", err)
 		return nil, 0, err
 	}
-
-	fmt.Printf("[API_FETCH_BANKS] resp.Code=%d, resp.Msg=%q, resp.Total=%d, resp.Data=%v\n", resp.Code, resp.Msg, resp.Total, resp.Data)
 
 	if resp.Code != 0 {
 		return nil, 0, newServerCodeError("/banks/owner", resp.Code, resp.Msg)
@@ -934,11 +807,9 @@ func (c *APIClient) FetchBanksByOwner(owner, bankName string, limit, offset int)
 	dataBytes, _ := json.Marshal(resp.Data)
 	var banks []BankItem
 	if err := json.Unmarshal(dataBytes, &banks); err != nil {
-		fmt.Printf("[API_FETCH_BANKS] json.Unmarshal error: %v, dataBytes=%s\n", err, string(dataBytes))
 		return nil, 0, fmt.Errorf("failed to parse banks: %v", err)
 	}
 
-	fmt.Printf("[API_FETCH_BANKS] parsed %d banks\n", len(banks))
 	return banks, resp.Total, nil
 }
 
@@ -1052,23 +923,10 @@ func (c *APIClient) GetExamResult(sessionID string) (*ExamDetailResult, error) {
 	}
 
 	endpoint := fmt.Sprintf("/my-exams/result/%s", sessionID)
-	fmt.Printf("[API_GET_EXAM_RESULT] ========== 获取考试详情 ==========\n")
-	fmt.Printf("[API_GET_EXAM_RESULT] REQUEST: GET %s\n", BaseURL+endpoint)
 
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
-		fmt.Printf("[API_GET_EXAM_RESULT] doRequest error: %v\n", err)
 		return nil, err
 	}
-
-	fmt.Printf("[API_GET_EXAM_RESULT] 服务器响应:\n")
-	fmt.Printf("[API_GET_EXAM_RESULT]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_GET_EXAM_RESULT]   Msg    = %q\n", resp.Msg)
-	if dataBytes, err := json.MarshalIndent(resp.Data, "", "  "); err == nil {
-		fmt.Printf("[API_GET_EXAM_RESULT]   Data   = %s\n", string(dataBytes))
-	} else {
-		fmt.Printf("[API_GET_EXAM_RESULT]   Data   = %+v\n", resp.Data)
-	}
-	fmt.Printf("[API_GET_EXAM_RESULT] ========== 获取考试详情结束 ==========\n")
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError(endpoint, resp.Code, resp.Msg)
@@ -1083,25 +941,10 @@ func (c *APIClient) GetExamResult(sessionID string) (*ExamDetailResult, error) {
 // POST /api/v1/banks/push-by-names
 func (c *APIClient) PushBank(req PushBankReq) (*PushBankData, error) {
 	var resp PushBankResp
-	fmt.Printf("[API_PUSH_BANK] ========== 开始推送题库 ==========\n")
-	fmt.Printf("[API_PUSH_BANK] REQUEST: POST /banks/push-by-names\n")
-	fmt.Printf("[API_PUSH_BANK]   display_name    = %q\n", req.DisplayName)
-	fmt.Printf("[API_PUSH_BANK]   owner_username  = %q\n", req.OwnerUsername)
-	fmt.Printf("[API_PUSH_BANK]   target_usernames = %v (len=%d)\n", req.TargetUsernames, len(req.TargetUsernames))
-	fmt.Printf("[API_PUSH_BANK]   overwrite       = %v\n", req.Overwrite)
 
 	if err := c.doRequest("POST", "/banks/push-by-names", req, &resp); err != nil {
-		fmt.Printf("[API_PUSH_BANK] doRequest error: %v\n", err)
 		return nil, err
 	}
-
-	fmt.Printf("[API_PUSH_BANK] 服务器响应:\n")
-	fmt.Printf("[API_PUSH_BANK]   Code   = %d\n", resp.Code)
-	fmt.Printf("[API_PUSH_BANK]   Msg    = %q\n", resp.Msg)
-	fmt.Printf("[API_PUSH_BANK]   Data.Pushed   = %d\n", resp.Data.Pushed)
-	fmt.Printf("[API_PUSH_BANK]   Data.Updated  = %d\n", resp.Data.Updated)
-	fmt.Printf("[API_PUSH_BANK]   Data.Conflict = %v\n", resp.Data.Conflict)
-	fmt.Printf("[API_PUSH_BANK] ========== 推送题库结束 ==========\n")
 
 	if resp.Code != 0 {
 		return nil, newServerCodeError("/banks/push-by-names", resp.Code, resp.Msg)

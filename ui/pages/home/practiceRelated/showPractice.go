@@ -44,13 +44,17 @@ func removeQuestionFromList(state *core.AppState, qID string, mode string) bool 
 		return true
 	case "错题练习":
 		// 错题练习模式：从 WrongSet 中删除，并从 CurrentList 中移除
+		state.SetsMu.Lock()
 		delete(state.WrongSet, qID)
+		state.SetsMu.Unlock()
 		storageRelated.SaveWrongSetToLocal(state)
 		removeFromCurrentList(state, qID)
 		return true
 	case "收藏练习":
 		// 收藏练习模式：从 FavSet 中删除，并从 CurrentList 中移除
+		state.SetsMu.Lock()
 		delete(state.FavSet, qID)
+		state.SetsMu.Unlock()
 		storageRelated.SaveFavSetToDisk(state)
 		removeFromCurrentList(state, qID)
 		return true
@@ -324,7 +328,9 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		metaLeft.TextSize = core.FontSizeSubtitle
 
 		// 收藏按钮（⭐/☆），点击切换收藏状态并持久化
+		state.SetsMu.Lock()
 		isFav := state.FavSet[q.ID]
+		state.SetsMu.Unlock()
 		starChar := "☆"
 		if isFav {
 			starChar = "⭐"
@@ -341,7 +347,9 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			fyne.TextWrapOff,     // 👈 不换行
 			fyne.TextTruncateOff, // 👈 不换行（截断）
 			func() {
+				state.SetsMu.Lock()
 				state.FavSet[q.ID] = !state.FavSet[q.ID]
+				state.SetsMu.Unlock()
 				storageRelated.SaveFavSetToDisk(state) // 将收藏集保存到磁盘
 				refreshPracticeUI()
 			},
