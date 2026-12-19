@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -79,6 +80,10 @@ func HighlightText(text, keyword string) *widget.RichText {
 //   - state: *core.AppState 类型的全局状态对象，包含题库数据、搜索定时器、存储文件列表等信息。
 //   - goBack: func() 类型的回调函数，在用户点击返回按钮时调用，用于退出搜索页面并返回上一页。
 func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
+	// searchMu 守护本页共享的可变搜索状态（keyword/selectedType/selectedBanks/ActiveSearchTimer/SearchGeneration）：
+	// UI 线程写入、防抖 timer goroutine 读取，必须互斥；控件更新一律经 fyne.Do 回到主线程。
+	var searchMu sync.Mutex
+
 	pageBg := canvas.NewRectangle(core.HexColor(core.PageBgColor))
 
 	backBtn := customElements.CreateButton(
@@ -92,11 +97,13 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 		fyne.TextWrapOff,
 		fyne.TextTruncateOff,
 		func() {
+			searchMu.Lock()
 			if state.ActiveSearchTimer != nil {
 				state.ActiveSearchTimer.Stop()
 				state.ActiveSearchTimer = nil
 			}
 			state.SearchGeneration++
+			searchMu.Unlock()
 			goBack()
 		})
 
@@ -149,25 +156,27 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 		*searchResults = append(*searchResults, q)
 	}
 
-	executeSearch := func() {
+	// collectResults performs the pure search computation over snapshotted inputs.
+	// It touches no shared mutable state and is safe to run off the UI thread.
+	collectResults := func(kw, st string, banks map[string]bool, storedFiles []string, questions []core.Question, currentKey, currentFileName string) []core.Question {
 		var searchResults []core.Question
 		storageDir := storageRelated.GetStorageDir()
 
-		for _, key := range state.StoredFiles {
-			if !selectedBanks[key] {
+		for _, key := range storedFiles {
+			if !banks[key] {
 				continue
 			}
 
 			filePath := fmt.Sprintf("%s/%s.json", storageDir, key)
 			bytesData, err := os.ReadFile(filePath)
 			if err != nil {
-				if key == state.CurrentStorageKey && len(state.Questions) > 0 {
-					for _, q := range state.Questions {
+				if key == currentKey && len(questions) > 0 {
+					for _, q := range questions {
 						qCopy := q
 						if qCopy.BankName == "" {
-							qCopy.BankName = state.CurrentFileName
+							qCopy.BankName = currentFileName
 						}
-						searchAndAppend(qCopy, &searchResults, keyword, selectedType)
+						searchAndAppend(qCopy, &searchResults, kw, st)
 					}
 				}
 				continue
@@ -184,134 +193,127 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 			}
 
 			for _, srcQ := range bankData.Questions {
-				var convertedOpts []core.Option
-				for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
-					if srcQ.Options[k] != "" {
-						convertedOpts = append(convertedOpts, core.Option{Label: k, Text: srcQ.Options[k]})
-					}
-				}
-				var answers []string
-				cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(srcQ.Answer)
-				for _, char := range cleanAns {
-					norm := core.NormalizeAnswerLabel(string(char))
-					if norm != "" {
-						answers = append(answers, norm)
-					}
-				}
-				if len(answers) == 0 && srcQ.Answer != "" {
-					answers = append(answers, core.NormalizeAnswerLabel(srcQ.Answer))
-				}
-
-				q := core.Question{
-					ID:         fmt.Sprintf("%d", srcQ.ID),
-					Type:       srcQ.Type,
-					Content:    srcQ.Content,
-					Options:    convertedOpts,
-					Answers:    answers,
-					Difficulty: srcQ.Difficulty,
-					BankName:   bankName,
-				}
-
-				searchAndAppend(q, &searchResults, keyword, selectedType)
+				q := core.ConvertBankQuestion(srcQ, bankName)
+				searchAndAppend(q, &searchResults, kw, st)
 			}
 		}
 
 		hasAnySelected := false
-		for _, k := range state.StoredFiles {
-			if selectedBanks[k] {
+		for _, k := range storedFiles {
+			if banks[k] {
 				hasAnySelected = true
 				break
 			}
 		}
-		if !hasAnySelected && len(state.Questions) > 0 {
-			for _, q := range state.Questions {
+		if !hasAnySelected && len(questions) > 0 {
+			for _, q := range questions {
 				qCopy := q
 				if qCopy.BankName == "" {
-					qCopy.BankName = state.CurrentFileName
+					qCopy.BankName = currentFileName
 				}
-				searchAndAppend(qCopy, &searchResults, keyword, selectedType)
+				searchAndAppend(qCopy, &searchResults, kw, st)
 			}
 		}
+		return searchResults
+	}
 
-		resultsContainer.Objects = nil
+	// executeSearch snapshots shared state under searchMu, runs the pure collection
+	// off-thread, and applies all widget mutations on the main thread via fyne.Do.
+	executeSearch := func() {
+		searchMu.Lock()
+		kw, st := keyword, selectedType
+		banksCopy := make(map[string]bool, len(selectedBanks))
+		for k, v := range selectedBanks {
+			banksCopy[k] = v
+		}
+		filesCopy := append([]string(nil), state.StoredFiles...)
+		qCopy := append([]core.Question(nil), state.Questions...)
+		currentKey, currentFileName := state.CurrentStorageKey, state.CurrentFileName
+		searchMu.Unlock()
 
-		if keyword != "" {
-			if len(searchResults) == 0 {
-				emptyLbl := widget.NewLabel(core.SearchEmptyResultMsg)
-				emptyLbl.Alignment = fyne.TextAlignCenter
-				resultsContainer.Add(container.NewPadded(emptyLbl))
-			} else {
-				countLbl := widget.NewLabel(fmt.Sprintf(core.SearchResultCountMsgFormat, len(searchResults)))
-				countLbl.Alignment = fyne.TextAlignCenter
-				resultsContainer.Add(container.NewPadded(countLbl))
+		searchResults := collectResults(kw, st, banksCopy, filesCopy, qCopy, currentKey, currentFileName)
 
-				for _, q := range searchResults {
-					cardBg := canvas.NewRectangle(core.HexColor(core.CardBgColor))
-					cardBg.CornerRadius = core.CardCornerRadius
+		fyne.Do(func() {
+			resultsContainer.Objects = nil
 
-					bankTag := q.BankName
-					if bankTag == "" {
-						bankTag = core.DefaultBankNameText
-					}
-					// 限制题库名字显示长度，防止名字过长导致卡片过宽超出屏幕
-					displayBankTag := bankTag
-					if len([]rune(displayBankTag)) > 12 {
-						displayBankTag = string([]rune(displayBankTag)[:12]) + "..."
-					}
+			if kw != "" {
+				if len(searchResults) == 0 {
+					emptyLbl := widget.NewLabel(core.SearchEmptyResultMsg)
+					emptyLbl.Alignment = fyne.TextAlignCenter
+					resultsContainer.Add(container.NewPadded(emptyLbl))
+				} else {
+					countLbl := widget.NewLabel(fmt.Sprintf(core.SearchResultCountMsgFormat, len(searchResults)))
+					countLbl.Alignment = fyne.TextAlignCenter
+					resultsContainer.Add(container.NewPadded(countLbl))
 
-					headerLeft := widget.NewLabel(fmt.Sprintf("[%s] 第%s题", displayBankTag, q.ID))
-					headerLeft.TextStyle = fyne.TextStyle{Bold: true}
-					headerRight := widget.NewLabel(q.Type)
-					headerRight.TextStyle = fyne.TextStyle{Bold: true}
-					header := container.NewBorder(nil, nil, headerLeft, headerRight)
+					for _, q := range searchResults {
+						cardBg := canvas.NewRectangle(core.HexColor(core.CardBgColor))
+						cardBg.CornerRadius = core.CardCornerRadius
 
-					contentRichText := HighlightText(q.Content, keyword)
-
-					optionsGrid := container.NewGridWithColumns(2)
-					for _, opt := range q.Options {
-						k := opt.Label
-						optText := opt.Text
-
-						if optText == "" {
-							continue
+						bankTag := q.BankName
+						if bankTag == "" {
+							bankTag = core.DefaultBankNameText
+						}
+						// 限制题库名字显示长度，防止名字过长导致卡片过宽超出屏幕
+						displayBankTag := bankTag
+						if len([]rune(displayBankTag)) > 12 {
+							displayBankTag = string([]rune(displayBankTag)[:12]) + "..."
 						}
 
-						isCorrect := false
-						if q.Type == core.QTypeFillIn || q.Type == core.QTypeEssay {
-							isCorrect = true
-						} else {
-							for _, ans := range q.Answers {
-								if ans == k {
-									isCorrect = true
-									break
+						headerLeft := widget.NewLabel(fmt.Sprintf("[%s] 第%s题", displayBankTag, q.ID))
+						headerLeft.TextStyle = fyne.TextStyle{Bold: true}
+						headerRight := widget.NewLabel(q.Type)
+						headerRight.TextStyle = fyne.TextStyle{Bold: true}
+						header := container.NewBorder(nil, nil, headerLeft, headerRight)
+
+						contentRichText := HighlightText(q.Content, kw)
+
+						optionsGrid := container.NewGridWithColumns(2)
+						for _, opt := range q.Options {
+							k := opt.Label
+							optText := opt.Text
+
+							if optText == "" {
+								continue
+							}
+
+							isCorrect := false
+							if q.Type == core.QTypeFillIn || q.Type == core.QTypeEssay {
+								isCorrect = true
+							} else {
+								for _, ans := range q.Answers {
+									if ans == k {
+										isCorrect = true
+										break
+									}
 								}
 							}
+
+							optStr := fmt.Sprintf("%s. %s", k, optText)
+							optLabel := HighlightText(optStr, kw)
+
+							optBg := canvas.NewRectangle(core.HexColor(core.OptionDefaultBg))
+							optBg.CornerRadius = core.SmallButtonCorner
+							optBg.StrokeColor = core.HexColor(core.BorderLightColor)
+							optBg.StrokeWidth = core.StrokeThin
+
+							if isCorrect {
+								optBg.FillColor = core.HexColor(core.SearchHighlightBg)
+								optBg.StrokeColor = core.HexColor(core.SearchHighlightBg)
+							}
+
+							optBox := container.NewStack(optBg, container.NewPadded(optLabel))
+							optionsGrid.Add(optBox)
 						}
 
-						optStr := fmt.Sprintf("%s. %s", k, optText)
-						optLabel := HighlightText(optStr, keyword)
-
-						optBg := canvas.NewRectangle(core.HexColor(core.OptionDefaultBg))
-						optBg.CornerRadius = core.SmallButtonCorner
-						optBg.StrokeColor = core.HexColor(core.BorderLightColor)
-						optBg.StrokeWidth = core.StrokeThin
-
-						if isCorrect {
-							optBg.FillColor = core.HexColor(core.SearchHighlightBg)
-							optBg.StrokeColor = core.HexColor(core.SearchHighlightBg)
-						}
-
-						optBox := container.NewStack(optBg, container.NewPadded(optLabel))
-						optionsGrid.Add(optBox)
+						cardContent := container.NewVBox(header, contentRichText, optionsGrid)
+						cardStack := container.NewStack(cardBg, container.NewPadded(cardContent))
+						resultsContainer.Add(container.NewPadded(cardStack))
 					}
-
-					cardContent := container.NewVBox(header, contentRichText, optionsGrid)
-					cardStack := container.NewStack(cardBg, container.NewPadded(cardContent))
-					resultsContainer.Add(container.NewPadded(cardStack))
 				}
 			}
-		}
-		fyne.Do(func() { resultsContainer.Refresh() })
+			resultsContainer.Refresh()
+		})
 	}
 
 	bankSelectContentContainer := container.NewVBox()
@@ -319,11 +321,14 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 	refreshBankSelectSummaryDisplay = func() {
 		bankSelectContentContainer.Objects = nil
 		var names []string
-		for _, key := range state.StoredFiles {
+		searchMu.Lock()
+		files := append([]string(nil), state.StoredFiles...)
+		for _, key := range files {
 			if selectedBanks[key] {
 				names = append(names, parser.ExtractFileName(key))
 			}
 		}
+		searchMu.Unlock()
 		if len(names) == 0 {
 			lbl := widget.NewLabel("• 未选择题库 (请点击右侧按钮选择)")
 			lbl.Wrapping = fyne.TextWrapWord
@@ -353,9 +358,13 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 			for _, key := range state.StoredFiles {
 				ckKey := key
 				showName := parser.ExtractFileName(ckKey)
+				searchMu.Lock()
 				isChecked := selectedBanks[ckKey]
+				searchMu.Unlock()
 				cb := widget.NewCheck("📖 "+showName, func(checked bool) {
+					searchMu.Lock()
 					selectedBanks[ckKey] = checked
+					searchMu.Unlock()
 				})
 				cb.SetChecked(isChecked)
 				grid.Add(cb)
@@ -365,15 +374,21 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 		refreshCheckboxes()
 
 		selectAllBtn := widget.NewButton("全选", func() {
-			for _, k := range state.StoredFiles {
+			searchMu.Lock()
+			files := append([]string(nil), state.StoredFiles...)
+			for _, k := range files {
 				selectedBanks[k] = true
 			}
+			searchMu.Unlock()
 			refreshCheckboxes()
 		})
 		deselectAllBtn := widget.NewButton("全不选", func() {
-			for _, k := range state.StoredFiles {
+			searchMu.Lock()
+			files := append([]string(nil), state.StoredFiles...)
+			for _, k := range files {
 				selectedBanks[k] = false
 			}
+			searchMu.Unlock()
 			refreshCheckboxes()
 		})
 
@@ -439,18 +454,24 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 	input := widget.NewEntry()
 	input.SetPlaceHolder(core.SearchInputPlaceholderText)
 	input.OnChanged = func(s string) {
-		keyword = parser.SanitizeXSS(strings.TrimSpace(s))
+		searchMu.Lock()
+		keyword = parser.SanitizeText(strings.TrimSpace(s))
 		if state.ActiveSearchTimer != nil {
 			state.ActiveSearchTimer.Stop()
 		}
 		gen := state.SearchGeneration + 1
 		state.SearchGeneration = gen
-		state.ActiveSearchTimer = time.AfterFunc(time.Duration(core.SearchDebounceMs)*time.Millisecond, func() {
-			if state.SearchGeneration != gen {
+		timer := time.AfterFunc(time.Duration(core.SearchDebounceMs)*time.Millisecond, func() {
+			searchMu.Lock()
+			stale := state.SearchGeneration != gen
+			searchMu.Unlock()
+			if stale {
 				return
 			}
 			executeSearch()
 		})
+		state.ActiveSearchTimer = timer
+		searchMu.Unlock()
 	}
 
 	searchBtn := widget.NewButton(core.SearchBtnText, func() {
@@ -498,11 +519,13 @@ func ShowSearchPage(w fyne.Window, state *core.AppState, goBack func()) {
 				fyne.TextAlignCenter,
 				fyne.TextWrapOff,
 				fyne.TextTruncateOff,
-				func() {
-					selectedType = currT
-					refreshFilters()
-					executeSearch()
-				})
+			func() {
+				searchMu.Lock()
+				selectedType = currT
+				searchMu.Unlock()
+				refreshFilters()
+				executeSearch()
+			})
 			grid.Add(box)
 		}
 		filterContainer.Objects = []fyne.CanvasObject{grid}

@@ -161,19 +161,23 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 				var tempList []core.Question
 				tempList = make([]core.Question, 0)
 
-				switch practiceMode {
-				case "错题练习":
-					for _, q := range state.Questions {
-						if isWrong, exists := state.WrongSet[q.ID]; exists && isWrong {
-							tempList = append(tempList, q)
-						}
+			switch practiceMode {
+			case "错题练习":
+				state.SetsMu.Lock()
+				for _, q := range state.Questions {
+					if isWrong, exists := state.WrongSet[q.ID]; exists && isWrong {
+						tempList = append(tempList, q)
 					}
-				case "收藏练习":
-					for _, q := range state.Questions {
-						if isFav, exists := state.FavSet[q.ID]; exists && isFav {
-							tempList = append(tempList, q)
-						}
+				}
+				state.SetsMu.Unlock()
+			case "收藏练习":
+				state.SetsMu.Lock()
+				for _, q := range state.Questions {
+					if isFav, exists := state.FavSet[q.ID]; exists && isFav {
+						tempList = append(tempList, q)
 					}
+				}
+				state.SetsMu.Unlock()
 				default:
 					tempList = state.Questions
 				}

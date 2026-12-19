@@ -138,38 +138,44 @@ func batchStripLeadingNumbers(questions []QuestionItem, threshold int) {
 	}
 }
 
-// SanitizeXSS filters out potential XSS attack vectors from input strings.
-func SanitizeXSS(input string) string {
+// SanitizeText removes ASCII control characters (except tab and newline) from text.
+// It deliberately does NOT attempt regex-based HTML/script stripping: for a local
+// desktop app that renders question text as plain labels, such filters corrupt
+// legitimate content while providing only false assurance. Length limits are
+// enforced separately by TruncateRunes at the persistence boundary.
+func SanitizeText(input string) string {
 	if input == "" {
 		return ""
 	}
-	// 1. Remove <script>...</script> and other dangerous tags
-	scriptReg := regexp.MustCompile(`(?i)<script\b[^>]*>[\s\S]*?<\/script>`)
-	cleaned := scriptReg.ReplaceAllString(input, "")
-
-	// 2. Remove dangerous pseudo-protocols (javascript:, vbscript:, data:, file:, mocha:, livescript:)
-	protocolReg := regexp.MustCompile(`(?i)(javascript|vbscript|data|file|mocha|livescript)\s*:`)
-	cleaned = protocolReg.ReplaceAllString(cleaned, "")
-
-	// 3. Remove dangerous HTML event handlers (onload, onerror, onclick, onmouseover, etc.)
-	eventHandlerReg := regexp.MustCompile(`(?i)\s+on[a-z]+\s*=\s*(?:["\'][^"\']*["\']|[^\s>]+)`)
-	cleaned = eventHandlerReg.ReplaceAllString(cleaned, "")
-
-	// 4. Remove dangerous tags (iframe, object, embed, applet, meta, link, style, form, input, button, svg, math, base, frame, frameset, xml)
-	dangerTagReg := regexp.MustCompile(`(?i)<\/?(iframe|object|embed|applet|meta|link|style|form|input|button|textarea|select|option|svg|math|base|frame|frameset|xml|body|head|html)\b[^>]*>`)
-	cleaned = dangerTagReg.ReplaceAllString(cleaned, "")
-
-	return cleaned
+	var sb strings.Builder
+	sb.Grow(len(input))
+	for _, r := range input {
+		if r < 32 && r != '\n' && r != '\t' {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
 }
 
-// SanitizeBankData applies XSS sanitization to all fields in BankData and enforces content length limits.
+// TruncateRunes truncates a string to at most maxRunes runes, cutting on rune
+// boundaries so multi-byte content (e.g. Chinese text) is never split mid-character.
+func TruncateRunes(input string, maxRunes int) string {
+	runes := []rune(input)
+	if len(runes) <= maxRunes {
+		return input
+	}
+	return string(runes[:maxRunes])
+}
+
+// SanitizeBankData applies text sanitization to all fields in BankData and enforces content length limits.
 func SanitizeBankData(bank *BankData) {
 	if bank == nil {
 		return
 	}
-	bank.DisplayName = SanitizeXSS(bank.DisplayName)
-	bank.StorageKey = SanitizeXSS(bank.StorageKey)
-	
+	bank.DisplayName = SanitizeText(bank.DisplayName)
+	bank.StorageKey = SanitizeText(bank.StorageKey)
+
 	// Limit max questions to prevent DoS / resource exhaustion
 	const maxQuestionsLimit = 50000
 	if len(bank.Questions) > maxQuestionsLimit {
@@ -177,27 +183,13 @@ func SanitizeBankData(bank *BankData) {
 	}
 
 	for i := range bank.Questions {
-		content := SanitizeXSS(bank.Questions[i].Content)
-		if len(content) > 10000 {
-			content = content[:10000]
-		}
-		bank.Questions[i].Content = content
+		bank.Questions[i].Content = TruncateRunes(SanitizeText(bank.Questions[i].Content), 10000)
+		bank.Questions[i].Answer = TruncateRunes(SanitizeText(bank.Questions[i].Answer), 1000)
+		bank.Questions[i].Difficulty = SanitizeText(bank.Questions[i].Difficulty)
+		bank.Questions[i].SheetName = SanitizeText(bank.Questions[i].SheetName)
 
-		ans := SanitizeXSS(bank.Questions[i].Answer)
-		if len(ans) > 1000 {
-			ans = ans[:1000]
-		}
-		bank.Questions[i].Answer = ans
-
-		bank.Questions[i].Difficulty = SanitizeXSS(bank.Questions[i].Difficulty)
-		bank.Questions[i].SheetName = SanitizeXSS(bank.Questions[i].SheetName)
-		
 		for k, v := range bank.Questions[i].Options {
-			optVal := SanitizeXSS(v)
-			if len(optVal) > 5000 {
-				optVal = optVal[:5000]
-			}
-			bank.Questions[i].Options[k] = optVal
+			bank.Questions[i].Options[k] = TruncateRunes(SanitizeText(v), 5000)
 		}
 	}
 }

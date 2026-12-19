@@ -6,6 +6,13 @@ import (
 	"fmt"
 )
 
+// Kind values classify server business errors for programmatic handling
+// (callers should switch on Kind rather than matching human-readable Message text).
+const (
+	// KindExamTimeout marks the server error "exam has timeout" (考试已超时).
+	KindExamTimeout = "exam_timeout"
+)
+
 // APIError 统一的 API 错误类型。
 //
 // 所有通过 network 层发出的调用失败时，都应返回 *APIError（或可被 errors.As 提取的错误），
@@ -35,6 +42,8 @@ type APIError struct {
 	Retryable bool
 	// Endpoint 是触发错误的请求路径，便于日志定位。
 	Endpoint string
+	// Kind 用于程序化判别服务器业务错误的类别（见 Kind* 常量）；为空表示未分类。
+	Kind string
 }
 
 // Error 实现 error 接口。

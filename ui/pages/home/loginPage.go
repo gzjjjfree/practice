@@ -1,7 +1,6 @@
 package home
 
 import (
-	"fmt"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -64,14 +63,17 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 		passwordInput,
 	)
 
-	// 记住密码与自动登录复选框
-	rememberCheck := widget.NewCheck("记住账号密码并自动登录", nil)
+	// 记住用户名复选框（S1：不再明文持久化密码；自动登录仅回填用户名）
+	rememberCheck := widget.NewCheck("记住用户名", nil)
 	prefs := fyne.CurrentApp().Preferences()
 	rememberMe := prefs.Bool("RememberLogin")
 	if rememberMe {
 		rememberCheck.SetChecked(true)
 		usernameInput.SetText(prefs.String("SavedUsername"))
-		passwordInput.SetText(prefs.String("SavedPassword"))
+	}
+	// 清除历史版本可能残留的明文密码（该 fyne 版本无 RemoveKey，以空串覆写清除）
+	if prefs.String("SavedPassword") != "" {
+		prefs.SetString("SavedPassword", "")
 	}
 
 	// 登录按钮
@@ -87,22 +89,22 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 			return
 		}
 
-		// 保存或清除偏好设置
+		// 保存或清除偏好设置（仅记住用户名；不持久化密码）
 		if rememberCheck.Checked {
 			prefs.SetBool("RememberLogin", true)
 			prefs.SetString("SavedUsername", username)
-			prefs.SetString("SavedPassword", password)
 		} else {
 			prefs.SetBool("RememberLogin", false)
 			prefs.SetString("SavedUsername", "")
+		}
+		// 清除历史版本可能残留的明文密码（该 fyne 版本无 RemoveKey，以空串覆写清除）
+		if prefs.String("SavedPassword") != "" {
 			prefs.SetString("SavedPassword", "")
 		}
 
 		// 禁用登录按钮，防止因网络延迟导致的连续点击，并给予用户清晰的已点击视觉反馈
 		if loginBtn != nil {
 			loginBtn.Disable()
-			fmt.Printf("DEBUG ShowLoginPage: loginBtn clicked, type=%T, disabled=%v\n", loginBtn, loginBtn.Disabled())
-
 		}
 
 		go func() {
@@ -163,8 +165,6 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 		fyne.TextTruncateOff,
 		onLoginSubmit,
 	)
-	fmt.Printf("DEBUG ShowLoginPage: loginBtn created, type=%T, disabled=%v\n", loginBtn, loginBtn.Disabled())
-
 	// 1. 在 FormLayout 中加入透明占位块，拉开“用户名”与“密码”的上下行距 (18px)
 	spacerLeft := canvas.NewRectangle(core.HexColor(core.CardBgColor))
 	spacerLeft.SetMinSize(fyne.NewSize(1, 18))
@@ -189,27 +189,6 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 		btnContainer,
 		btnGap,
 	)
-
-	// 如果勾选了记住密码且有保存的账号密码，自动触发登录
-	if rememberMe && usernameInput.Text != "" && passwordInput.Text != "" {
-		if loginBtn != nil {
-			loginBtn.Disable()
-		}
-		go func() {
-			state.Login(usernameInput.Text, passwordInput.Text, func(success bool, msg string) {
-				fyne.Do(func() {
-					if success {
-						backToHome()
-					} else {
-						if loginBtn != nil {
-							loginBtn.Enable()
-						}
-						fmt.Printf("[AUTO_LOGIN] failed: %s\n", msg)
-					}
-				})
-			})
-		}()
-	}
 
 	// 标题与副标题之间间隔 (8px)
 	titleGap := canvas.NewRectangle(core.HexColor(core.CardBgColor))

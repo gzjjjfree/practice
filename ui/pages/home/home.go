@@ -113,7 +113,10 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 			return
 		}
 
-		if len(state.WrongSet) == 0 {
+		state.SetsMu.Lock()
+		hasWrong := len(state.WrongSet) > 0
+		state.SetsMu.Unlock()
+		if !hasWrong {
 			customElements.ShowCustomInformation("提示", "本题库没有错题集", w)
 			return
 		}
@@ -127,7 +130,10 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 			return
 		}
 
-		if len(state.FavSet) == 0 {
+		state.SetsMu.Lock()
+		hasFav := len(state.FavSet) > 0
+		state.SetsMu.Unlock()
+		if !hasFav {
 			customElements.ShowCustomInformation("提示", "本题库没有收藏集", w)
 			return
 		}
@@ -311,7 +317,6 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 	mainLayout := container.NewBorder(layout.NewSpacer(), bottomPadding, nil, nil, homeContentBox)
 
 	refreshHomeUI = func() {
-		fmt.Printf("[REFRESH_UI] START: state.StoredFiles=%v, len=%d\n", state.StoredFiles, len(state.StoredFiles))
 		updateTopLoginBar()
 
 		homeContentBox.Objects[1] = topLoginBar
@@ -325,7 +330,6 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 
 		totalCount := len(state.StoredFiles)
 		listTitle.SetText(fmt.Sprintf("已存储的文件列表 (当前有 %d 个本地文件):", totalCount))
-		fmt.Printf("[REFRESH_UI] rendering %d files from StoredFiles\n", totalCount)
 
 		fileListContainer.Objects = nil
 

@@ -19,7 +19,10 @@ type inFlightCall struct {
 
 // APIClient holds the HTTP client and auth state.
 type APIClient struct {
-	client     *http.Client
+	client *http.Client
+	// tokenMu guards token against concurrent reads/writes across goroutines
+	// (login runs on a background goroutine; requests read it from caller goroutines).
+	tokenMu    sync.RWMutex
 	token      string
 	cache      *lruCache
 	inFlight   map[string]*inFlightCall
@@ -55,12 +58,16 @@ func (c *APIClient) CloseIdleConnections() {
 	}
 }
 
-// SetToken sets the authentication token.
+// SetToken sets the authentication token (thread-safe).
 func (c *APIClient) SetToken(token string) {
+	c.tokenMu.Lock()
 	c.token = token
+	c.tokenMu.Unlock()
 }
 
-// GetToken returns the current token.
+// GetToken returns the current token (thread-safe).
 func (c *APIClient) GetToken() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
 	return c.token
 }

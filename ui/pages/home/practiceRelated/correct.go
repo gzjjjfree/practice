@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -34,7 +35,7 @@ func validateQuestionInput(content string, answers []string) error {
 	if content == "" {
 		return fmt.Errorf("题目内容不能为空")
 	}
-	if len(content) > maxQuestionContentLen {
+	if utf8.RuneCountInString(content) > maxQuestionContentLen {
 		return fmt.Errorf("题目内容过长（最多 %d 字符）", maxQuestionContentLen)
 	}
 
@@ -43,7 +44,7 @@ func validateQuestionInput(content string, answers []string) error {
 		if a == "" {
 			continue // 空答案项由后续逻辑过滤，不视为错误
 		}
-		if len(a) > maxAnswerLen {
+		if utf8.RuneCountInString(a) > maxAnswerLen {
 			return fmt.Errorf("答案过长（最多 %d 字符）", maxAnswerLen)
 		}
 	}
@@ -76,7 +77,6 @@ func SyncStateToDisk(state *core.AppState) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("syncStateToDisk panic: %v", r)
-			fmt.Printf("[ERROR] sync state to disk crashed: %v\n", err)
 		}
 	}()
 
@@ -298,7 +298,7 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		optionsContainer.Add(dynamicFixedAnsContainer)
 
 		btnSave.OnTapped = func() {
-			content := parser.SanitizeXSS(strings.TrimSpace(contentEntry.Text))
+			content := parser.SanitizeText(strings.TrimSpace(contentEntry.Text))
 			if err := validateQuestionInput(content, nil); err != nil {
 				customElements.ShowCustomInformation("无法保存", err.Error(), w)
 				return
@@ -307,7 +307,7 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 			rawAnswers := strings.Split(strings.TrimSpace(ansEntry.Text), "、")
 			answers := make([]string, 0, len(rawAnswers))
 			for _, a := range rawAnswers {
-				a = parser.SanitizeXSS(strings.TrimSpace(a))
+				a = parser.SanitizeText(strings.TrimSpace(a))
 				if a != "" {
 					answers = append(answers, a)
 				}
@@ -342,7 +342,7 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		optionsContainer.Add(radio)
 
 		btnSave.OnTapped = func() {
-			content := parser.SanitizeXSS(strings.TrimSpace(contentEntry.Text))
+			content := parser.SanitizeText(strings.TrimSpace(contentEntry.Text))
 			if err := validateQuestionInput(content, nil); err != nil {
 				customElements.ShowCustomInformation("无法保存", err.Error(), w)
 				return
@@ -436,7 +436,7 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		}
 
 		btnSave.OnTapped = func() {
-			content := parser.SanitizeXSS(strings.TrimSpace(contentEntry.Text))
+			content := parser.SanitizeText(strings.TrimSpace(contentEntry.Text))
 			if err := validateQuestionInput(content, nil); err != nil {
 				customElements.ShowCustomInformation("无法保存", err.Error(), w)
 				return
@@ -573,23 +573,13 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 //  4. 如果发生错误，则通过 dialog.ShowError 显示保存失败的错误信息并返回。
 //  5. 如果成功，则通过 customElements.ShowCustomInformation 显示成功提示，并调用 onRefresh() 刷新 UI。
 func ExecuteSave(w fyne.Window, state *core.AppState, editQ core.Question, onRefresh func()) {
-	// 统一兜底：过滤 XSS 危险内容并限制长度（调用方已校验，此处为防御性处理）
-	editQ.Content = parser.SanitizeXSS(editQ.Content)
-	if len(editQ.Content) > maxQuestionContentLen {
-		editQ.Content = editQ.Content[:maxQuestionContentLen]
-	}
+	// 统一兜底：清理控制字符并按 rune 安全截断（调用方已校验，此处为防御性处理）
+	editQ.Content = parser.TruncateRunes(parser.SanitizeText(editQ.Content), maxQuestionContentLen)
 	for i := range editQ.Options {
-		editQ.Options[i].Text = parser.SanitizeXSS(editQ.Options[i].Text)
-		if len(editQ.Options[i].Text) > maxQuestionContentLen {
-			editQ.Options[i].Text = editQ.Options[i].Text[:maxQuestionContentLen]
-		}
+		editQ.Options[i].Text = parser.TruncateRunes(parser.SanitizeText(editQ.Options[i].Text), maxQuestionContentLen)
 	}
 	for i, a := range editQ.Answers {
-		a = parser.SanitizeXSS(a)
-		if len(a) > maxAnswerLen {
-			a = a[:maxAnswerLen]
-		}
-		editQ.Answers[i] = a
+		editQ.Answers[i] = parser.TruncateRunes(parser.SanitizeText(a), maxAnswerLen)
 	}
 	for i, origQ := range state.Questions {
 		if origQ.ID == editQ.ID {
@@ -990,15 +980,15 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 		newQ := core.Question{
 			ID:      generateNewQuestionID(state),
 			Type:    qData.selectedType,
-			Content: parser.SanitizeXSS(qData.content),
+			Content: parser.SanitizeText(qData.content),
 			Options: qData.options,
 			Answers: qData.answers,
 		}
 		for i := range newQ.Options {
-			newQ.Options[i].Text = parser.SanitizeXSS(newQ.Options[i].Text)
+			newQ.Options[i].Text = parser.SanitizeText(newQ.Options[i].Text)
 		}
 		for i, a := range newQ.Answers {
-			newQ.Answers[i] = parser.SanitizeXSS(a)
+			newQ.Answers[i] = parser.SanitizeText(a)
 		}
 
 		// 将新题目添加到状态中并保存
@@ -1138,8 +1128,10 @@ func ShowAddNewBankDialog(w fyne.Window, state *core.AppState, onRefresh func())
 			state.Questions = []core.Question{}
 			state.CurrentList = []core.Question{}
 			state.Index = 0
+			state.SetsMu.Lock()
 			state.WrongSet = make(map[string]bool)
 			state.FavSet = make(map[string]bool)
+			state.SetsMu.Unlock()
 			state.PracticeRecords = make(map[string]string)
 
 			storageRelated.RefreshLocalFilesList(state)
