@@ -127,7 +127,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 		// Always send Authorization header — server requires it for all requests (including login).
 		// When token is empty, send empty Bearer to satisfy server's header check.
-		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Authorization", "Bearer "+c.GetToken())
 
 		resp, err = c.client.Do(req)
 		if err != nil {
@@ -151,32 +151,41 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			return newNetworkError(endpoint, err)
 		}
 
-		// Handle 401 Unauthorized token auto-refresh
+		// Handle 401 Unauthorized token auto-refresh.
+		// Read the body BEFORE closing it so that a failed refresh can surface a clear
+		// auth error, instead of falling through to read an already-closed body.
 		if resp.StatusCode == 401 && endpoint != "/auth/login" && endpoint != "/auth/refresh" {
+			errBody, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
+
 			storage := NewTokenStorage()
-			refreshToken := storage.LoadRefreshToken()
-			if refreshToken != "" {
+			refreshed := false
+			if refreshToken := storage.LoadRefreshToken(); refreshToken != "" {
 				if _, refErr := c.RefreshToken(refreshToken); refErr == nil {
-					storage.SaveToken(c.token)
-					// Retry request with new token
+					newToken := c.GetToken()
+					_ = storage.SaveToken(newToken)
+					var retryReq *http.Request
 					if reqBodyBytes != nil {
-						req, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, bytes.NewReader(reqBodyBytes))
+						retryReq, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, bytes.NewReader(reqBodyBytes))
 					} else {
-						req, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, nil)
+						retryReq, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, nil)
 					}
 					if err == nil {
-						req.Header.Set("Content-Type", "application/json")
-						req.Header.Set("Authorization", "Bearer "+c.token)
-						resp, err = c.client.Do(req)
+						retryReq.Header.Set("Content-Type", "application/json")
+						retryReq.Header.Set("Authorization", "Bearer "+newToken)
+						resp, err = c.client.Do(retryReq)
 						if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+							refreshed = true
 							break
 						}
 					}
 				}
 			}
-			storage.ClearToken()
-			c.token = ""
+			if !refreshed {
+				_ = storage.ClearToken()
+				c.SetToken("")
+				return newHTTPStatusError(endpoint, 401, string(errBody))
+			}
 		}
 
 		// Retry on 5xx server errors
@@ -235,7 +244,6 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 	// For non-2xx status codes, try to parse JSON response body for {code, msg, error}.
 	bodyStr := string(bodyBytes)
-	fmt.Printf("[API_DOREQUEST] non-2xx status=%d, body=%q\n", resp.StatusCode, bodyStr)
 
 	var apiErr struct {
 		Code  int    `json:"code"`
@@ -245,6 +253,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	if err := json.Unmarshal(bodyBytes, &apiErr); err == nil {
 		// 根据 error 字段生成具体的错误信息
 		errMsg := apiErr.Msg
+		errKind := ""
 		if apiErr.Error != "" {
 			switch {
 			case apiErr.Error == "user not found":
@@ -253,6 +262,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				errMsg = "密码错误"
 			case strings.Contains(apiErr.Error, "exam has timeout"):
 				errMsg = "考试已超时"
+				errKind = KindExamTimeout
 			default:
 				errMsg = apiErr.Error
 			}
@@ -274,7 +284,9 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			}
 		}
 		// 服务器业务错误（code != 0）：统一包装，保持 "<action> failed: <msg>" 格式以兼容既有解析逻辑。
-		return newServerCodeError(endpoint, apiErr.Code, errMsg)
+		apiErrValue := newServerCodeError(endpoint, apiErr.Code, errMsg)
+		apiErrValue.Kind = errKind
+		return apiErrValue
 	}
 	// 非 2xx 且无法解析为 JSON：返回 HTTP 状态码错误（5xx/429/408 可重试）。
 	return newHTTPStatusError(endpoint, resp.StatusCode, bodyStr)

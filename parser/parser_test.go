@@ -2,7 +2,9 @@ package parser
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseBytesToBankJSON(t *testing.T) {
@@ -77,9 +79,10 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 		t.Errorf("FixEncodingBytes failed")
 	}
 
-	// Test SanitizeBankData & SanitizeXSS
+	// Test SanitizeBankData: control characters are stripped, HTML is preserved
+	// (rendered as plain text), and length limits are enforced rune-safely.
 	dirtyBank := &BankData{
-		DisplayName: "<script>alert(1)</script>SafeName",
+		DisplayName: "Safe\x00Name",
 		StorageKey:  "safe_key",
 		Questions: []QuestionItem{
 			{
@@ -94,8 +97,17 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 	if dirtyBank.DisplayName != "SafeName" {
 		t.Errorf("SanitizeBankData failed for DisplayName: %q", dirtyBank.DisplayName)
 	}
-	if dirtyBank.Questions[0].Content != "Question  content" {
-		t.Errorf("SanitizeXSS failed for Content: %q", dirtyBank.Questions[0].Content)
+	if dirtyBank.Questions[0].Content != "Question <script>evil()</script> content" {
+		t.Errorf("SanitizeText must not rewrite HTML content: %q", dirtyBank.Questions[0].Content)
+	}
+
+	// Rune-safe truncation: multi-byte content is never split mid-character.
+	longBank := &BankData{
+		Questions: []QuestionItem{{ID: 2, Content: strings.Repeat("中", 10001), Answer: "A"}},
+	}
+	SanitizeBankData(longBank)
+	if got := longBank.Questions[0].Content; utf8.RuneCountInString(got) != 10000 {
+		t.Errorf("expected 10000 runes after truncation, got %d", utf8.RuneCountInString(got))
 	}
 }
 

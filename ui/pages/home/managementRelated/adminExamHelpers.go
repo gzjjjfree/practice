@@ -1,7 +1,6 @@
 package managementRelated
 
 import (
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -86,7 +85,6 @@ func debounceFunc(fn func(), wait time.Duration) func() {
 //  5. 所有题型均满足数量要求时，返回 true。
 func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 	if ws == nil {
-		fmt.Println("[DEBUG checkIfQuestionsSelectedFull] ws is nil")
 		return false
 	}
 	// 如果 ws.typeCounts 为空，但 ws.typeEntries 存在，尝试从 typeEntries 中同步获取
@@ -99,14 +97,11 @@ func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 				}
 			}
 		}
-		fmt.Printf("[DEBUG checkIfQuestionsSelectedFull] Fallback populated typeCounts from typeEntries: %+v\n", ws.typeCounts)
 	}
 
 	if len(ws.typeCounts) == 0 {
-		fmt.Println("[DEBUG checkIfQuestionsSelectedFull] ws.typeCounts is empty")
 		return false
 	}
-	fmt.Printf("[DEBUG checkIfQuestionsSelectedFull] typeCounts: %+v, selectedQIDs count: %d\n", ws.typeCounts, len(ws.selectedQIDs))
 	for qType, required := range ws.typeCounts {
 		if required <= 0 {
 			continue
@@ -125,13 +120,10 @@ func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 				count++
 			}
 		}
-		fmt.Printf("[DEBUG checkIfQuestionsSelectedFull] Type: %s, required: %d, actual selected count: %d\n", qType, required, count)
 		if count < required {
-			fmt.Printf("[DEBUG checkIfQuestionsSelectedFull] -> NOT FULL for type %s (count %d < required %d)\n", qType, count, required)
 			return false
 		}
 	}
-	fmt.Println("[DEBUG checkIfQuestionsSelectedFull] -> ALL FULL, returning true")
 	return true
 }
 

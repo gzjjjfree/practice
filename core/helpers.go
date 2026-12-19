@@ -52,6 +52,8 @@ type AppState struct {
 	StoredFiles       []string // 已导入的文件 Key 列表
 
 	// ✨ 当前题库的错题和收藏索引集（使用 map 方便在 UI 中 O(1) 复杂度查询）
+	// SetsMu 保护 WrongSet/FavSet 的并发读写：UI 线程与后台保存/加载协程均会访问。
+	SetsMu sync.Mutex
 	WrongSet map[string]bool // key 为 Question.ID
 	FavSet   map[string]bool // key 为 Question.ID
 
@@ -415,8 +417,10 @@ func (state *AppState) Logout(callback func(success bool, msg string)) {
 	state.Submitted = make(map[string]bool)
 	state.ModeRecords = make(map[string]map[string]string)
 	state.PracticeRecords = make(map[string]string)
+	state.SetsMu.Lock()
 	state.WrongSet = make(map[string]bool)
 	state.FavSet = make(map[string]bool)
+	state.SetsMu.Unlock()
 	state.ModeIndices = make(map[string]int)
 
 	// Clear saved token and refresh token
@@ -560,7 +564,9 @@ func (state *AppState) LoadMyExams(callback func(success bool, exams []network.M
 func (state *AppState) StartMyExam(examID int, callback func(success bool, sessionID string, questions []network.ServerQuestion, msg string)) {
 	sessionData, err := state.APIClient.StartMyExam(examID)
 	if err != nil {
-		if strings.Contains(err.Error(), "exam has timeout") || strings.Contains(err.Error(), "考试已超时") {
+		// 通过结构化 Kind 判别考试超时，避免依赖错误消息字符串匹配。
+		var apiErr *network.APIError
+		if errors.As(err, &apiErr) && apiErr.Kind == network.KindExamTimeout {
 			callback(false, "", nil, "考试已超时")
 			return
 		}
@@ -980,37 +986,43 @@ func (state *AppState) GetExamResult(sessionID string, callback func(success boo
 	)
 }
 
+// ConvertBankQuestion converts one parsed parser.QuestionItem into the in-memory
+// core.Question used by practice/exam UI flows. Shared by state sync (SyncQuestionsToState)
+// and search collection so option/answer normalization stays defined in exactly one place.
+func ConvertBankQuestion(srcQ parser.QuestionItem, bankName string) Question {
+	var convertedOpts []Option
+	for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+		if srcQ.Options[k] != "" {
+			convertedOpts = append(convertedOpts, Option{Label: k, Text: srcQ.Options[k]})
+		}
+	}
+	var answers []string
+	cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(srcQ.Answer)
+	for _, char := range cleanAns {
+		norm := NormalizeAnswerLabel(string(char))
+		if norm != "" {
+			answers = append(answers, norm)
+		}
+	}
+	if len(answers) == 0 && srcQ.Answer != "" {
+		answers = append(answers, NormalizeAnswerLabel(srcQ.Answer))
+	}
+	return Question{
+		ID:         fmt.Sprintf("%d", srcQ.ID),
+		Type:       srcQ.Type,
+		Content:    srcQ.Content,
+		Options:    convertedOpts,
+		Answers:    answers,
+		Difficulty: srcQ.Difficulty,
+		BankName:   bankName,
+	}
+}
+
 // SyncQuestionsToState converts parsed parser.BankData into the in-memory Question slice inside AppState.
 func SyncQuestionsToState(state *AppState, bankData *parser.BankData) {
 	state.Questions = make([]Question, len(bankData.Questions))
 	for idx, srcQ := range bankData.Questions {
-		var convertedOpts []Option
-		for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
-			if srcQ.Options[k] != "" {
-				convertedOpts = append(convertedOpts, Option{Label: k, Text: srcQ.Options[k]})
-			}
-		}
-		var answers []string
-		cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(srcQ.Answer)
-		for _, char := range cleanAns {
-			norm := NormalizeAnswerLabel(string(char))
-			if norm != "" {
-				answers = append(answers, norm)
-			}
-		}
-		if len(answers) == 0 && srcQ.Answer != "" {
-			answers = append(answers, NormalizeAnswerLabel(srcQ.Answer))
-		}
-
-		state.Questions[idx] = Question{
-			ID:         fmt.Sprintf("%d", srcQ.ID),
-			Type:       srcQ.Type,
-			Content:    srcQ.Content,
-			Options:    convertedOpts,
-			Answers:    answers,
-			Difficulty: srcQ.Difficulty,
-			BankName:   bankData.DisplayName,
-		}
+		state.Questions[idx] = ConvertBankQuestion(srcQ, bankData.DisplayName)
 	}
 
 	if state.ModeIndices == nil {
@@ -1038,10 +1050,12 @@ func CalculateCurrentModeStats(state *AppState) (correctCount int, wrongCount in
 	return correctCount, wrongCount
 }
 
-// TruncateUsername 截断用户名用于显示：长度超过 8 个字符时，显示前 5 个字符 + "..."；否则返回原用户名。
+// TruncateUsername 截断用户名用于显示：按 rune 计数，长度超过 8 个字符时，显示前 5 个字符 + "..."；否则返回原用户名。
+// 使用 rune 而非字节切片，避免多字节用户名（如中文）被从中间截断产生非法 UTF-8。
 func TruncateUsername(username string) string {
-	if len(username) > 8 {
-		return username[:5] + "..."
+	runes := []rune(username)
+	if len(runes) > 8 {
+		return string(runes[:5]) + "..."
 	}
 	return username
 }

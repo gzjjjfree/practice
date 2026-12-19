@@ -18,12 +18,22 @@ func (s *BusinessService) HasQuestions() bool {
 
 // HasWrongSet checks if the current state has wrong questions.
 func (s *BusinessService) HasWrongSet() bool {
-	return s.state != nil && len(s.state.WrongSet) > 0
+	if s.state == nil {
+		return false
+	}
+	s.state.SetsMu.Lock()
+	defer s.state.SetsMu.Unlock()
+	return len(s.state.WrongSet) > 0
 }
 
 // HasFavSet checks if the current state has favorite questions.
 func (s *BusinessService) HasFavSet() bool {
-	return s.state != nil && len(s.state.FavSet) > 0
+	if s.state == nil {
+		return false
+	}
+	s.state.SetsMu.Lock()
+	defer s.state.SetsMu.Unlock()
+	return len(s.state.FavSet) > 0
 }
 
 // IsBankSelected checks if a current storage bank key is selected.
