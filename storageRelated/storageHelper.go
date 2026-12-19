@@ -2,8 +2,10 @@ package storageRelated
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -29,9 +31,19 @@ func GetStorageDir() string {
 }
 
 // SecuredStorageFile wraps payload data and its SHA-256 checksum for integrity verification.
+// Deprecated legacy shape: Data was json.RawMessage, which encoding/json compacts on write
+// (stripping insignificant whitespace), so the stored bytes no longer matched the hashed
+// bytes. Kept only for reading pre-existing files.
 type SecuredStorageFile struct {
 	Data     json.RawMessage `json:"data"`
 	Checksum string          `json:"checksum"`
+}
+
+// securedStorageFileV2 stores the payload base64-encoded so it round-trips byte-exact
+// and the checksum can be verified strictly.
+type securedStorageFileV2 struct {
+	DataB64  string `json:"data_b64"`
+	Checksum string `json:"checksum"`
 }
 
 // AtomicWriteFileWithChecksum atomically writes data to absolutePath with checksum protection.
@@ -42,12 +54,12 @@ func AtomicWriteFileWithChecksum(absolutePath string, data []byte) error {
 		return err
 	}
 
-	// Compute SHA-256 checksum
+	// Compute SHA-256 checksum over the exact payload bytes.
 	hash := sha256.Sum256(data)
 	checksumStr := hex.EncodeToString(hash[:])
 
-	secured := SecuredStorageFile{
-		Data:     data,
+	secured := securedStorageFileV2{
+		DataB64:  base64.StdEncoding.EncodeToString(data),
 		Checksum: checksumStr,
 	}
 
@@ -89,20 +101,34 @@ func AtomicWriteFileWithChecksum(absolutePath string, data []byte) error {
 }
 
 // ReadFileWithChecksum reads a file, verifies its checksum if applicable, and returns raw data.
-// Falls back to raw bytes for legacy unsecured files.
+// V2 (base64) files are verified strictly; legacy RawMessage files keep lenient warn-only
+// behaviour because their stored bytes were compacted after hashing; unsecured files fall back.
 func ReadFileWithChecksum(absolutePath string) ([]byte, error) {
 	bytesData, err := os.ReadFile(absolutePath)
 	if err != nil {
 		return nil, err
 	}
 
+	var securedV2 securedStorageFileV2
+	if err := json.Unmarshal(bytesData, &securedV2); err == nil && securedV2.Checksum != "" && securedV2.DataB64 != "" {
+		payload, decErr := base64.StdEncoding.DecodeString(securedV2.DataB64)
+		if decErr != nil {
+			return nil, fmt.Errorf("storage payload decode failed for %s: %w", filepath.Base(absolutePath), decErr)
+		}
+		hash := sha256.Sum256(payload)
+		if expected := hex.EncodeToString(hash[:]); expected != securedV2.Checksum {
+			slog.Error("storage checksum mismatch, refusing corrupted file", "path", absolutePath, "expected", expected, "got", securedV2.Checksum)
+			return nil, fmt.Errorf("storage checksum mismatch for %s: file is corrupted or tampered", filepath.Base(absolutePath))
+		}
+		return payload, nil
+	}
+
 	var secured SecuredStorageFile
-	if err := json.Unmarshal(bytesData, &secured); err == nil && secured.Checksum != "" {
-		// Verify checksum
+	if err := json.Unmarshal(bytesData, &secured); err == nil && secured.Checksum != "" && len(secured.Data) > 0 {
 		hash := sha256.Sum256(secured.Data)
 		expectedChecksum := hex.EncodeToString(hash[:])
 		if expectedChecksum != secured.Checksum {
-			slog.Warn("storage checksum mismatch, file may be corrupted", "path", absolutePath, "expected", expectedChecksum, "got", secured.Checksum)
+			slog.Warn("legacy storage checksum mismatch (compacted payload), serving with caution", "path", absolutePath)
 		}
 		return secured.Data, nil
 	}
@@ -142,6 +168,12 @@ func CheckStorageSpace() {
 	storageDir := GetStorageDir()
 	if _, err := os.Stat(storageDir); os.IsNotExist(err) {
 		return
+	}
+
+	// Real free-space probe on the directory's filesystem (statfs / Win32).
+	const lowFreeThreshold = 100 * 1024 * 1024
+	if free, ok := freeDiskBytes(storageDir); ok && free < lowFreeThreshold {
+		slog.Warn("low disk free space on storage volume", "freeMB", float64(free)/(1024*1024))
 	}
 
 	var totalSize int64

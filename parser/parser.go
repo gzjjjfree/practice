@@ -217,9 +217,13 @@ func ParseBytesToBank(fileBytes []byte, fileName string, storageKey string) (ban
 		return nil, fmt.Errorf("uploaded file is empty")
 	}
 
-	isXLSX := bytes.HasPrefix(fileBytes, []byte{0x50, 0x4B, 0x03, 0x04}) || strings.HasSuffix(strings.ToLower(fileName), ".xlsx") || strings.HasSuffix(strings.ToLower(fileName), ".xls")
-	isTXT := strings.HasSuffix(strings.ToLower(fileName), ".txt")
-	isJSON := strings.HasSuffix(strings.ToLower(fileName), ".json")
+	lowerName := strings.ToLower(fileName)
+	isZipXLSX := bytes.HasPrefix(fileBytes, []byte{0x50, 0x4B, 0x03, 0x04}) || strings.HasSuffix(lowerName, ".xlsx")
+	// OLE2 compound document magic (D0 CF 11 E0 A1 B1 1A E1): legacy .xls (BIFF) format.
+	isOLE2XLS := bytes.HasPrefix(fileBytes, []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}) || strings.HasSuffix(lowerName, ".xls")
+	isXLSX := isZipXLSX || isOLE2XLS
+	isTXT := strings.HasSuffix(lowerName, ".txt")
+	isJSON := strings.HasSuffix(lowerName, ".json")
 
 	if !isXLSX && !isTXT && !isJSON {
 		return nil, fmt.Errorf("unsupported file format or extension mismatch")
@@ -227,7 +231,16 @@ func ParseBytesToBank(fileBytes []byte, fileName string, storageKey string) (ban
 
 	// XLSX parsing
 	if isXLSX {
-		f, err := excelize.OpenReader(bytes.NewReader(fileBytes))
+		excelBytes := fileBytes
+		if isOLE2XLS && !isZipXLSX {
+			// Legacy .xls (OLE2/BIFF): transcode to xlsx before excelize.
+			converted, cerr := ConvertXlsToXlsxBytes(fileBytes)
+			if cerr != nil {
+				return nil, fmt.Errorf("legacy XLS convert error: %w", cerr)
+			}
+			excelBytes = converted
+		}
+		f, err := excelize.OpenReader(bytes.NewReader(excelBytes))
 		if err != nil {
 			return nil, fmt.Errorf("XLSX decode error: %w", err)
 		}
@@ -433,7 +446,8 @@ func parseExcelFromOpenedFile(f *excelize.File, storageKey string) (*BankData, e
 				qObj.Options["A"] = qObj.Answer
 			}
 
-			if strings.Contains(qObj.Type, "判断") {
+			// 仅在题目未携带原始选项时才合成"正确/错误"并映射答案，避免覆盖作者数据。
+			if strings.Contains(qObj.Type, "判断") && !hasFoundOriginalOptions {
 				isTrue := qObj.Answer == "正确" || qObj.Answer == "√" || qObj.Answer == "对" || qObj.Answer == "A"
 				qObj.Options["A"] = "正确"
 				qObj.Options["B"] = "错误"

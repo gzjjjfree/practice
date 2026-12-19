@@ -1,10 +1,13 @@
 package parser
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/xuri/excelize/v2"
 )
 
 func TestParseBytesToBankJSON(t *testing.T) {
@@ -134,5 +137,111 @@ B. 选项B
 	}
 	if bank.Questions[1].Type != "单选题" {
 		t.Errorf("expected type '单选题', got %q", bank.Questions[1].Type)
+	}
+}
+
+func TestParseBytesToBankLegacyXLSRouting(t *testing.T) {
+	// OLE2 compound-document magic with a non-XLS body must route through the
+	// legacy converter, not fail as an opaque XLSX decode error.
+	body := append([]byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}, []byte("not-a-real-biff-file")...)
+	_, err := ParseBytesToBank(body, "legacy.xls", "xlsData_legacy")
+	if err == nil {
+		t.Fatal("expected error for corrupt legacy XLS")
+	}
+	if !strings.Contains(err.Error(), "legacy XLS convert error") {
+		t.Errorf("expected legacy convert routing error, got %v", err)
+	}
+}
+
+func TestParseBytesToBankXLSXGarbage(t *testing.T) {
+	body := append([]byte{0x50, 0x4B, 0x03, 0x04}, []byte("not-a-real-zip")...)
+	_, err := ParseBytesToBank(body, "fake.xlsx", "xlsxData_fake")
+	if err == nil {
+		t.Fatal("expected error for corrupt XLSX")
+	}
+	if !strings.Contains(err.Error(), "XLSX decode error") {
+		t.Errorf("expected XLSX decode error, got %v", err)
+	}
+}
+
+// buildJudgeXLSX creates a small workbook whose first sheet is named 判断题.
+func buildJudgeXLSX(t *testing.T, rows [][]string) []byte {
+	t.Helper()
+	f := excelize.NewFile()
+	defer f.Close()
+	if err := f.SetSheetName("Sheet1", "判断题"); err != nil {
+		t.Fatal(err)
+	}
+	for r, row := range rows {
+		for c, cell := range row {
+			name, err := excelize.CoordinatesToCellName(c+1, r+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.SetCellValue("判断题", name, cell); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func openJudgeXLSX(t *testing.T, data []byte) *excelize.File {
+	t.Helper()
+	f, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func TestParseExcelJudgeGatingRespectsOriginalOptions(t *testing.T) {
+	data := buildJudgeXLSX(t, [][]string{
+		{"题目", "答案", "选项a", "选项b"},
+		{"下列算法正确的是", "正确", "对", "错"},
+	})
+	f := openJudgeXLSX(t, data)
+
+	bank, err := parseExcelFromOpenedFile(f, "xlsData_judge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bank.Questions) != 1 {
+		t.Fatalf("expected 1 question, got %d", len(bank.Questions))
+	}
+	q := bank.Questions[0]
+	if q.Options["A"] != "对" || q.Options["B"] != "错" {
+		t.Errorf("original judge options were overwritten: %+v", q.Options)
+	}
+	if q.Answer != "正确" {
+		t.Errorf("answer should stay untouched when options exist, got %q", q.Answer)
+	}
+}
+
+func TestParseExcelJudgeSynthesizesWithoutOptions(t *testing.T) {
+	data := buildJudgeXLSX(t, [][]string{
+		{"题目", "答案"},
+		{"下列符号正确的是", "√"},
+	})
+	f := openJudgeXLSX(t, data)
+
+	bank, err := parseExcelFromOpenedFile(f, "xlsData_judge2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bank.Questions) != 1 {
+		t.Fatalf("expected 1 question, got %d", len(bank.Questions))
+	}
+	q := bank.Questions[0]
+	if q.Options["A"] != "正确" || q.Options["B"] != "错误" {
+		t.Errorf("expected synthesized 正确/错误 options, got %+v", q.Options)
+	}
+	if q.Answer != "A" {
+		t.Errorf("expected answer mapped to A, got %q", q.Answer)
 	}
 }

@@ -17,8 +17,8 @@ type LoginResp struct {
 }
 
 // LoginData 登录成功后返回的用户信息。
-// 注意：/auth/login 端点返回扁平化 JSON（无 code/msg/data 包裹层），
-// 而其他所有 API 端点返回 {code, msg, data} 格式。
+// 按 FRONTEND_API_GUIDE.md 3.1.1：/auth/login 与其他端点一致，返回
+// {code, msg, data:{...}} 包裹格式（见 LoginResp）。
 type LoginData struct {
 	Token     string `json:"token"`      // JWT 认证令牌
 	Refresh   string `json:"refresh"`    // 刷新令牌
@@ -30,36 +30,31 @@ type LoginData struct {
 
 // ==================== 题库列表相关 ====================
 
-// BankListResp 题库列表 API 的响应体。
+// BankListResp 题库列表 API 的响应体（分页字段见规范 §2/§12）。
 type BankListResp struct {
-	Code int              `json:"code"`
-	Msg  string           `json:"msg"`
-	Data []ServerBankItem `json:"data"`
+	Code   int              `json:"code"`
+	Msg    string           `json:"msg"`
+	Data   []ServerBankItem `json:"data"`
+	Total  int              `json:"total"`
+	Limit  int              `json:"limit"`
+	Offset int              `json:"offset"`
 }
 
-// ServerBankItem 服务器上可用的题库项。
+// ServerBankItem 服务器上可用的题库项（规范 3.3.1 列表项结构）。
 type ServerBankItem struct {
-	BankID        int    `json:"bank_id"`        // 题库 ID
-	DisplayName   string `json:"display_name"`   // 显示名称
-	QuestionCount int    `json:"question_count"` // 题目数量
-	Description   string `json:"description"`    // 描述
+	BankID            int    `json:"bank_id"`             // 题库 ID
+	BankName          string `json:"bank_name"`           // 题库名称
+	Category          string `json:"category"`            // 分类
+	DisplayName       string `json:"display_name"`        // 显示名称
+	CreatedBy         int    `json:"created_by"`          // 创建者用户 ID
+	CreatedByUsername string `json:"created_by_username"` // 创建者用户名
+	IsActive          bool   `json:"is_active"`           // 是否启用
+	CreatedAt         string `json:"created_at"`          // 创建时间
 }
 
 // ==================== 下载题库相关 ====================
 
-// BankDownloadReq 下载题库的请求体。
-type BankDownloadReq struct {
-	BankID int `json:"bank_id"` // 题库 ID
-}
-
-// BankDownloadResp 下载题库 API 的响应体。
-type BankDownloadResp struct {
-	Code int            `json:"code"`
-	Msg  string         `json:"msg"`
-	Data ServerBankData `json:"data"`
-}
-
-// ServerBankData 来自服务器的完整题库数据。
+// ServerBankData 来自服务器的完整题库数据（/export 与考试会话共用）。
 type ServerBankData struct {
 	BankID      int              `json:"bank_id"`      // 题库 ID
 	DisplayName string           `json:"display_name"` // 显示名称
@@ -79,19 +74,7 @@ type ServerQuestion struct {
 
 // ==================== 考试相关 ====================
 
-// ExamCreateReq 创建考试会话的请求体。
-type ExamCreateReq struct {
-	ExamTemplateID int `json:"exam_template_id"` // 考试模板 ID
-}
-
-// ExamCreateResp 创建考试会话 API 的响应体。
-type ExamCreateResp struct {
-	Code int             `json:"code"`
-	Msg  string          `json:"msg"`
-	Data ExamSessionData `json:"data"`
-}
-
-// ExamSessionData 考试会话信息。
+// ExamSessionData 考试会话信息（/my-exams/start 等端点返回）。
 type ExamSessionData struct {
 	ExamSessionID string           `json:"exam_session_id"` // 会话 ID
 	Questions     []ServerQuestion `json:"questions"`       // 题目列表
@@ -119,28 +102,6 @@ type ExamResult struct {
 	Items        []ExamResultItem `json:"items"`         // 每题详情
 }
 
-// ==================== 错题集上传相关 ====================
-
-// WrongSetUploadReq 上传错题集的请求体。
-type WrongSetUploadReq struct {
-	WrongQuestions []WrongQuestionItem `json:"wrong_questions"` // 错题列表
-}
-
-// WrongQuestionItem 用于上传的错题项。
-type WrongQuestionItem struct {
-	ID         int    `json:"id"`
-	Type       string `json:"type"`
-	Content    string `json:"content"`
-	Answer     string `json:"answer"`
-	UserAnswer string `json:"user_answer"`
-}
-
-// WrongSetUploadResp is the response from wrong-set upload API.
-type WrongSetUploadResp struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-}
-
 // ==================== 用户列表相关（管理员推送考试用） ====================
 
 // UserItem represents a user available for exam push.
@@ -153,11 +114,14 @@ type UserItem struct {
 	CreatedByUsername string `json:"created_by_username"`
 }
 
-// UserListResp is the response from user list API.
+// UserListResp is the response from user list API（分页字段见规范 §2/§12）.
 type UserListResp struct {
-	Code int        `json:"code"`
-	Msg  string     `json:"msg"`
-	Data []UserItem `json:"data"`
+	Code   int        `json:"code"`
+	Msg    string     `json:"msg"`
+	Data   []UserItem `json:"data"`
+	Total  int        `json:"total"`
+	Limit  int        `json:"limit"`
+	Offset int        `json:"offset"`
 }
 
 // ==================== 考试模板创建相关（管理员） ====================
@@ -166,12 +130,8 @@ type UserListResp struct {
 type CreateExamTemplateReq struct {
 	LocalBankKey string           `json:"local_bank_key,omitempty"` // local题库 storage key (one of)
 	ServerBankID int              `json:"server_bank_id,omitempty"` // server bank ID (one of)
-	QuestionIDs  []string         `json:"question_ids,omitempty"`   // selected question IDs (optional)
-	Questions    []ServerQuestion `json:"questions"`                // complete questions
-	ExamName     string           `json:"exam_name"`                // exam name
-	DurationMin  int              `json:"duration_min"`             // duration in minutes
-	StartTime    string           `json:"start_time"`               // ISO 8601
-	EndTime      string           `json:"end_time"`                 // ISO 8601
+	StartTime    string           `json:"start_time"`               // "YYYY-MM-DD HH:mm"（规范 §13）
+	EndTime      string           `json:"end_time"`                 // "YYYY-MM-DD HH:mm"（规范 §13）
 }
 
 // CreateExamTemplateResp is the response from exam template create API.
@@ -183,19 +143,15 @@ type CreateExamTemplateResp struct {
 
 // CreateAndPushReq is the request body for creating an exam template and pushing it to users.
 // This merges the two-step create+push into a single API call.
+// 按规范 §16/3.4.8：请求体仅含题目、模板参数与推送目标；题库来源由服务器记为
+// bank_source='client'，不传 local_bank_key/server_bank_id/question_ids/type_counts。
 type CreateAndPushReq struct {
-	// Template parameters
-	LocalBankKey  string           `json:"local_bank_key,omitempty"` // local题库 storage key
-	ServerBankID  int              `json:"server_bank_id,omitempty"` // server bank ID
-	QuestionIDs   []string         `json:"question_ids,omitempty"`   // manually selected question IDs
-	TypeCounts    map[string]int   `json:"type_counts,omitempty"`    // per-type question counts: {"单选题": 10, "多选题": 5, ...}
-	Questions     []ServerQuestion `json:"questions"`                // complete questions
-	ExamName      string           `json:"exam_name"`                // exam name
-	DurationMin   int              `json:"duration_min"`             // duration in minutes
-	StartTime     string           `json:"start_time"`               // ISO 8601
-	EndTime       string           `json:"end_time"`                 // ISO 8601
-	// Push targets
-	TargetUserIDs []int            `json:"target_user_ids"`          // target user IDs to push to
+	Questions     []ServerQuestion `json:"questions"`       // complete questions
+	ExamName      string           `json:"exam_name"`       // exam name
+	DurationMin   int              `json:"duration_min"`    // duration in minutes
+	StartTime     string           `json:"start_time"`      // "YYYY-MM-DD HH:mm"（规范 §13）
+	EndTime       string           `json:"end_time"`        // "YYYY-MM-DD HH:mm"（规范 §13）
+	TargetUserIDs []int            `json:"target_user_ids"` // target user IDs to push to
 }
 
 // CreateAndPushResp is the response from create-and-push API.
@@ -212,15 +168,17 @@ type CreateAndPushData struct {
 	PushedCount   int `json:"pushed_count"`
 }
 
-// ExamTemplateItem represents an exam template created by admin.
+// ExamTemplateItem represents an exam template created by admin（规范 3.4.2 响应 data 结构）.
 type ExamTemplateItem struct {
 	TemplateID    int    `json:"template_id"`
-	BankName      string `json:"bank_name"`
-	QuestionCount int    `json:"question_count"`
+	ExamName      string `json:"exam_name"`
 	DurationMin   int    `json:"duration_min"`
+	QuestionCount int    `json:"question_count"`
 	StartTime     string `json:"start_time"`
 	EndTime       string `json:"end_time"`
-	Status        string `json:"status"` // "draft" / "active" / "expired"
+	BankSource    string `json:"bank_source"` // "local" or "server"
+	CreatedBy     int    `json:"created_by"`
+	CreatedAt     string `json:"created_at"`
 }
 
 // ==================== 推送考试相关 ====================
@@ -239,25 +197,27 @@ type PushExamResp struct {
 
 // ==================== 我的考试相关（普通用户） ====================
 
-// MyExamItem represents an exam assigned to a user.
+// MyExamItem represents an exam assigned to a user（规范 3.5.1 列表项结构）.
 type MyExamItem struct {
 	ExamID        int      `json:"exam_id"`
-	TemplateID    int      `json:"template_id"`
 	BankName      string   `json:"bank_name"`
 	QuestionCount int      `json:"question_count"`
 	DurationMin   int      `json:"duration_min"`
 	StartTime     string   `json:"start_time"`
 	EndTime       string   `json:"end_time"`
-	Status        string   `json:"status"`            // "upcoming" / "active" / "in_progress" / "timeout" / "completed"
-	Score         *float64 `json:"score,omitempty"`   // nil = not taken
+	Status        string   `json:"status"`                    // "upcoming" / "active" / "in_progress" / "timeout" / "expired" / "completed"
+	Score         *float64 `json:"score,omitempty"`           // nil = not taken
 	ExamSessionID string   `json:"exam_session_id,omitempty"` // session ID
 }
 
-// MyExamResp is the response from my exams list API.
+// MyExamResp is the response from my exams list API（分页字段见规范 §2/§12）.
 type MyExamResp struct {
-	Code int          `json:"code"`
-	Msg  string       `json:"msg"`
-	Data []MyExamItem `json:"data"`
+	Code   int          `json:"code"`
+	Msg    string       `json:"msg"`
+	Data   []MyExamItem `json:"data"`
+	Total  int          `json:"total"`
+	Limit  int          `json:"limit"`
+	Offset int          `json:"offset"`
 }
 
 // ==================== 开始考试 / 提交考试 ====================
@@ -353,21 +313,14 @@ type UserDeleteResp struct {
 	Msg  string `json:"msg"`
 }
 
-// ImportResult contains import statistics.
-type ImportResult struct {
-	Imported   int      `json:"imported"`
-	Duplicates int      `json:"duplicates"`
-	Errors     []string `json:"errors"`
-}
-
 // ==================== 题库管理相关 ====================
 
-// CreateBankReq is the request body for creating a question bank.
+// CreateBankReq is the request body for creating a question bank（规范 3.3.2）.
 type CreateBankReq struct {
-	BankName string `json:"bank_name"`
-	Category string `json:"category"`
-	LocalKey string `json:"local_key"`
-	IsActive bool   `json:"is_active"`
+	BankName    string `json:"bank_name"`
+	Category    string `json:"category"`
+	DisplayName string `json:"display_name"`
+	IsActive    bool   `json:"is_active"`
 }
 
 // BankItem represents a question bank item in the list.
@@ -376,7 +329,6 @@ type BankItem struct {
 	BankName          string `json:"bank_name"`
 	DisplayName       string `json:"display_name"`
 	Category          string `json:"category"`
-	LocalKey          string `json:"local_key"`
 	CreatedBy         int    `json:"created_by"`
 	CreatedByUsername string `json:"created_by_username"`
 	IsActive          bool   `json:"is_active"`
@@ -392,115 +344,42 @@ type BankCreateResp struct {
 	} `json:"data"`
 }
 
-// BankUpdateResp is the response from update bank API.
-type BankUpdateResp struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-}
-
 // BankDeleteResp is the response from delete bank API.
 type BankDeleteResp struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
 }
 
-// ==================== 题目管理相关 ====================
-
-// CreateQuestionReq is the request body for adding a question to a bank.
-type CreateQuestionReq struct {
-	Content       string            `json:"content"`
-	QuestionType  string            `json:"question_type"`
-	Options       map[string]string `json:"options"`
-	CorrectAnswer string            `json:"correct_answer"`
-	Explanation   string            `json:"explanation"`
-	Difficulty    string            `json:"difficulty"`
-	Score         float64           `json:"score"`
-}
-
-// QuestionItem represents a question item in the list.
-type QuestionItem struct {
-	QuestionID    int               `json:"question_id"`
-	BankID        int               `json:"bank_id"`
-	Content       string            `json:"content"`
-	QuestionType  string            `json:"question_type"`
-	Options       map[string]string `json:"options"`
-	CorrectAnswer string            `json:"correct_answer"`
-	Explanation   string            `json:"explanation"`
-	Difficulty    string            `json:"difficulty"`
-	Score         float64           `json:"score"`
-	CreatedAt     string            `json:"created_at"`
-}
-
-// QuestionCreateResp is the response from create question API.
-type QuestionCreateResp struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-	Data struct {
-		QuestionID int `json:"question_id"`
-	} `json:"data"`
-}
-
-// QuestionUpdateResp is the response from update question API.
-type QuestionUpdateResp struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-}
-
-// QuestionDeleteResp is the response from delete question API.
-type QuestionDeleteResp struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-}
-
-// BatchImportQuestionsReq is the request body for batch importing questions.
-type BatchImportQuestionsReq struct {
-	BankID    int                 `json:"bank_id"`
-	Questions []CreateQuestionReq `json:"questions"`
-}
-
-// BatchImportQuestionsResp is the response from batch import questions API.
-type BatchImportQuestionsResp struct {
-	Code int          `json:"code"`
-	Msg  string       `json:"msg"`
-	Data ImportResult `json:"data"`
-}
-
 // ==================== 考试模板管理相关 ====================
 
 // TemplateItem is the response from list templates API.
 type TemplateItem struct {
-	TemplateID    int                            `json:"template_id"`
-	ExamName      string                         `json:"exam_name"`
-	DurationMin   int                            `json:"duration_min"`
-	QuestionCount int                            `json:"question_count"`
-	StartTime     string                         `json:"start_time"`
-	EndTime       string                         `json:"end_time"`
-	BankSource    string                         `json:"bank_source"` // "local" or "server"
-	CreatedBy     int                            `json:"created_by"`
-	CreatedAt     string                         `json:"created_at"`
-	Status        string                         `json:"status"` // "draft" / "active" / "expired"
+	TemplateID               int                      `json:"template_id"`
+	ExamName                 string                   `json:"exam_name"`
+	DurationMin              int                      `json:"duration_min"`
+	QuestionCount            int                      `json:"question_count"`
+	StartTime                string                   `json:"start_time"`
+	EndTime                  string                   `json:"end_time"`
+	BankSource               string                   `json:"bank_source"` // "local" or "server"
+	CreatedBy                int                      `json:"created_by"`
+	CreatedAt                string                   `json:"created_at"`
+	Status                   string                   `json:"status"` // "draft" / "active" / "expired"
 	QuestionTypeDistribution QuestionTypeDistribution `json:"question_type_distribution"`
 }
 
 // QuestionTypeDistribution represents the per-type question counts in a template.
 type QuestionTypeDistribution struct {
-	SingleChoice int `json:"single_choice"` // 单选题数量
+	SingleChoice   int `json:"single_choice"`   // 单选题数量
 	MultipleChoice int `json:"multiple_choice"` // 多选题数量
-	TrueFalse    int `json:"true_false"`    // 判断题数量
-	FillBlank    int `json:"fill_blank"`    // 填空题数量
-	Essay        int `json:"essay"`         // 问答题数量
+	TrueFalse      int `json:"true_false"`      // 判断题数量
+	FillBlank      int `json:"fill_blank"`      // 填空题数量
+	Essay          int `json:"essay"`           // 问答题数量
 }
 
-// TemplateUpdateReq is the request body for updating a template.
+// TemplateUpdateReq is the request body for updating a template（规范 3.4.3：仅 exam_name / duration_min）.
 type TemplateUpdateReq struct {
 	ExamName    string `json:"exam_name,omitempty"`
 	DurationMin int    `json:"duration_min,omitempty"`
-	// Per-type question counts
-	SingleCount *int `json:"single_count,omitempty"`
-	MultiCount  *int `json:"multi_count,omitempty"`
-	JudgeCount  *int `json:"judge_count,omitempty"`
-	BlankCount  *int `json:"blank_count,omitempty"`
-	EssayCount  *int `json:"essay_count,omitempty"`
 }
 
 // TemplateUpdateResp is the response from update template API.
@@ -629,12 +508,11 @@ type ImportQuestionItem struct {
 	Score      float64           `json:"score,omitempty"`
 }
 
-// BankImportItem represents a single bank in a batch import request.
+// BankImportItem represents a single bank in a batch import request（规范 3.3.4：banks[] 无 overwrite 字段，导入不覆盖既有题库）.
 type BankImportItem struct {
 	DisplayName string               `json:"displayName"`
 	StorageKey  string               `json:"storageKey"`
 	Questions   []ImportQuestionItem `json:"questions"`
-	Overwrite   bool                 `json:"overwrite,omitempty"` // whether to overwrite existing bank
 }
 
 // BankImportReq is the request body for batch importing question banks.

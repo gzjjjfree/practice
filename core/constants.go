@@ -10,14 +10,14 @@ const (
 
 // --- 响应式布局与屏幕断点常量 ---
 const (
-	DefaultCanvasWidth  = float32(400) // 默认画布宽度
-	DefaultCanvasHeight = float32(750) // 默认画布高度
-	SmallScreenWidth    = float32(550) // 小屏幕宽度阈值
-	SmallScreenHeight   = float32(700) // 小屏幕高度阈值
-	TabletWidth         = float32(768) // 平板设备宽度阈值
-	DesktopWidth        = float32(1024)// 大屏/桌面设备宽度阈值
-	MinResponsiveWidth  = float32(100) // 响应式最小内容宽度
-	DialogMaxHeightRatio = 0.75        // 对话框最大高度占画布比例
+	DefaultCanvasWidth   = float32(400)  // 默认画布宽度
+	DefaultCanvasHeight  = float32(750)  // 默认画布高度
+	SmallScreenWidth     = float32(550)  // 小屏幕宽度阈值
+	SmallScreenHeight    = float32(700)  // 小屏幕高度阈值
+	TabletWidth          = float32(768)  // 平板设备宽度阈值
+	DesktopWidth         = float32(1024) // 大屏/桌面设备宽度阈值
+	MinResponsiveWidth   = float32(100)  // 响应式最小内容宽度
+	DialogMaxHeightRatio = 0.75          // 对话框最大高度占画布比例
 )
 
 // --- 自动跳转延迟 ---
@@ -295,28 +295,28 @@ const (
 
 // --- 提示信息 ---
 const (
-	BankManageNoLocalBankFilesMsg       = "暂无本地题库文件"
-	BankManagePleaseSelectBanksMsg      = "请至少选择一个题库"
-	BankManageDuplicateBanksFoundMsg    = "发现重复题库"
-	BankManageDuplicateBanksConfirmMsg  = "以下题库已存在，是否覆盖？\n\n%s"
-	BankManageUploadCompleteMsg         = "上传完成：成功 %d 个，失败 %d 个"
-	BankManageReadLocalFilesErrMsg      = "读取本地文件失败"
-	BankManageReadFileErrMsg            = "读取文件失败: %v"
-	BankManageParseFileErrMsg           = "解析文件失败: %v"
-	BankManagePleaseSelectAdminMsg      = "请选择一个管理员账号"
-	BankManageNoBanksMsg                = "暂无题库"
-	BankManageNoMyBanksMsg              = "暂无我的题库"
-	BankManageConfirmDeleteMsg          = "确认删除"
-	BankManageConfirmDeleteConfirmMsg   = "确定要删除题库【%s】吗？"
-	BankManageDeleteSuccessMsg          = "题库已删除"
+	BankManageNoLocalBankFilesMsg        = "暂无本地题库文件"
+	BankManagePleaseSelectBanksMsg       = "请至少选择一个题库"
+	BankManageDuplicateBanksFoundMsg     = "发现重复题库"
+	BankManageDuplicateBanksConfirmMsg   = "以下题库已存在，是否覆盖？\n\n%s"
+	BankManageUploadCompleteMsg          = "上传完成：成功 %d 个，失败 %d 个"
+	BankManageReadLocalFilesErrMsg       = "读取本地文件失败"
+	BankManageReadFileErrMsg             = "读取文件失败: %v"
+	BankManageParseFileErrMsg            = "解析文件失败: %v"
+	BankManagePleaseSelectAdminMsg       = "请选择一个管理员账号"
+	BankManageNoBanksMsg                 = "暂无题库"
+	BankManageNoMyBanksMsg               = "暂无我的题库"
+	BankManageConfirmDeleteMsg           = "确认删除"
+	BankManageConfirmDeleteConfirmMsg    = "确定要删除题库【%s】吗？"
+	BankManageDeleteSuccessMsg           = "题库已删除"
 	BankManagePleaseSelectTargetUsersMsg = "请至少选择一个目标用户"
-	BankManagePushSuccessMsg            = "推送成功！推送: %d 个，更新: %d 个"
-	BankManagePushConflictMsg           = "冲突: %v"
-	BankManageOverwriteTargetBanksMsg   = "如果目标用户已有同名题库，是否覆盖"
-	BankManageLocalFileExistsMsg        = "本地已存在名为【%s】的题库。\n\n请选择接下来的操作："
-	BankManageConfirmDownloadMsg        = "确认下载"
-	BankManageConfirmDownloadConfirmMsg = "确定要下载题库【%s】吗？"
-	BankManageDownloadSuccessMsg        = "题库下载成功"
+	BankManagePushSuccessMsg             = "推送成功！推送: %d 个，更新: %d 个"
+	BankManagePushConflictMsg            = "冲突: %v"
+	BankManageOverwriteTargetBanksMsg    = "如果目标用户已有同名题库，是否覆盖"
+	BankManageLocalFileExistsMsg         = "本地已存在名为【%s】的题库。\n\n请选择接下来的操作："
+	BankManageConfirmDownloadMsg         = "确认下载"
+	BankManageConfirmDownloadConfirmMsg  = "确定要下载题库【%s】吗？"
+	BankManageDownloadSuccessMsg         = "题库下载成功"
 )
 
 // --- 选择提示 ---
@@ -339,16 +339,16 @@ const (
 
 // --- 格式模板 ---
 const (
-	BankManageTitleBankOfUserFormat     = "📚 %s 的题库"
-	BankManageInfoOwnerStatusFormat     = "归属: %s | 状态: %s"
-	BankManageInfoCreatorTimeFormat     = "创建者: %s | 创建时间: %s"
-	BankManageNoAdminsToPushMsg         = "没有其他管理员可推送"
-	BankManageCheckboxPrefixBank        = "📚 "
-	BankManageCheckboxPrefixUser        = "👤 "
-	BankManageSubCheckboxPrefixUser     = "    └ 👤 "
-	BankManageToggleIconDown            = "▶"
-	BankManageToggleIconUp              = "▼"
-	BankManageToggleIconDisabled        = "  "
+	BankManageTitleBankOfUserFormat = "📚 %s 的题库"
+	BankManageInfoOwnerStatusFormat = "归属: %s | 状态: %s"
+	BankManageInfoCreatorTimeFormat = "创建者: %s | 创建时间: %s"
+	BankManageNoAdminsToPushMsg     = "没有其他管理员可推送"
+	BankManageCheckboxPrefixBank    = "📚 "
+	BankManageCheckboxPrefixUser    = "👤 "
+	BankManageSubCheckboxPrefixUser = "    └ 👤 "
+	BankManageToggleIconDown        = "▶"
+	BankManageToggleIconUp          = "▼"
+	BankManageToggleIconDisabled    = "  "
 )
 
 // ==================== 管理考试/创建考试相关常量 ====================
@@ -540,20 +540,20 @@ const (
 
 // ==================== 练习页面相关常量 ====================
 const (
-	PracticePrevBtnText           = "上一题"
-	PracticeNextBtnText           = "下一题"
-	PracticeSubmitBtnText         = "提交"
-	PracticeReturnTypeBtnText     = "返回题型"
-	PracticeDeleteCurrentBtnText  = "删除本题"
-	PracticeDeleteRecordBtnText   = "删除记录"
-	PracticeShowAnswerBtnText     = "点击显示答案"
-	PracticeHideAnswerBtnText     = "点击隐藏答案"
-	PracticeDifficultyLabel       = "难度: 普通"
-	PracticeConfirmDialogTitle    = "提示"
+	PracticePrevBtnText             = "上一题"
+	PracticeNextBtnText             = "下一题"
+	PracticeSubmitBtnText           = "提交"
+	PracticeReturnTypeBtnText       = "返回题型"
+	PracticeDeleteCurrentBtnText    = "删除本题"
+	PracticeDeleteRecordBtnText     = "删除记录"
+	PracticeShowAnswerBtnText       = "点击显示答案"
+	PracticeHideAnswerBtnText       = "点击隐藏答案"
+	PracticeDifficultyLabel         = "难度: 普通"
+	PracticeConfirmDialogTitle      = "提示"
 	PracticeDeleteCurrentConfirmMsg = "确定要将本题从当前练习集中移除吗？"
 	PracticeDeleteRecordConfirmMsg  = "确定要清空本次练习的所有答题记录和对错统计吗？"
-	PracticeQuestionModalTitle    = "题目导航"
-	PracticeModalCloseBtnText     = "关闭"
+	PracticeQuestionModalTitle      = "题目导航"
+	PracticeModalCloseBtnText       = "关闭"
 )
 
 // ==================== 搜索页面相关常量 ====================

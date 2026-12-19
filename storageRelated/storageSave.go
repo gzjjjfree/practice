@@ -136,7 +136,7 @@ func FlushPendingSaves() {
 
 // SavePracticeProgress saves current mode records and mode index to disk.
 func SavePracticeProgress(state *core.AppState) {
-	state.PracticeRecordsMu.Lock()
+	state.ModeMu.Lock()
 	if state.Title != "" {
 		if state.ModeIndices == nil {
 			state.ModeIndices = make(map[string]int)
@@ -160,7 +160,7 @@ func SavePracticeProgress(state *core.AppState) {
 	for k, v := range state.ModeIndices {
 		indicesCopy[k] = v
 	}
-	state.PracticeRecordsMu.Unlock()
+	state.ModeMu.Unlock()
 
 	SaveWrongSetToLocal(state)
 	savePracticeRecordsNoLock(state, modeCopy, indicesCopy)
@@ -193,8 +193,8 @@ func savePracticeRecordsNoLock(state *core.AppState, modeRecordsCopy map[string]
 
 // ClearPracticeRecords clears all practice records for the current mode.
 func ClearPracticeRecords(state *core.AppState) {
+	state.ModeMu.Lock()
 	state.PracticeRecordsMu.Lock()
-	defer state.PracticeRecordsMu.Unlock()
 
 	for key := range state.PracticeRecords {
 		delete(state.PracticeRecords, key)
@@ -206,6 +206,9 @@ func ClearPracticeRecords(state *core.AppState) {
 	if state.Title != "" && state.ModeIndices != nil {
 		delete(state.ModeIndices, state.Title)
 	}
+
+	state.PracticeRecordsMu.Unlock()
+	state.ModeMu.Unlock()
 
 	fileName := state.CurrentFileName + "_答题记录.json"
 	storageDir := GetStorageDir()

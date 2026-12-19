@@ -432,7 +432,8 @@ func showExamDetailDialog(w fyne.Window, state *core.AppState, exam *network.MyE
 				fyne.TextWrapOff,     // 👈 不换行
 				fyne.TextTruncateOff, // 👈 不换行（截断）
 				func() {
-					state.PauseExam(fmt.Sprintf("%d", exam.ExamID), func(success bool, data *network.PauseResumeData, msg string) {
+					// 规范 3.5.3：暂停/恢复端点 body 为 {exam_session_id}；传会话 ID 而非数字 exam_id。
+					state.PauseExam(sessionID, func(success bool, data *network.PauseResumeData, msg string) {
 						if success {
 							customElements.ShowCustomInformation(core.BankManageSuccessMsgType, core.MyExamsPauseSuccessMsg, w)
 							showExamDetailDialog(w, state, exam)

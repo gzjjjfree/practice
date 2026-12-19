@@ -2,16 +2,14 @@ package managementRelated
 
 import (
 	"fmt"
-	"strings"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"strings"
 )
-
-
 
 // ShowMyExams 渲染普通用户的"我的考试"页面。
 //
@@ -361,8 +359,10 @@ func startExamInSession(w fyne.Window, state *core.AppState, exam *network.MyExa
 		}
 
 		state.CurrentList = localQuestions
+		state.ModeMu.Lock()
 		state.Index = 0
 		state.Title = exam.BankName
+		state.ModeMu.Unlock()
 		state.ExamSessionID = sessionID
 		state.ExamAnswers = make(map[string]string)
 

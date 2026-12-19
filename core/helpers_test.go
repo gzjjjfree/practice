@@ -1,6 +1,7 @@
 package core
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -90,5 +91,33 @@ func TestGetCanvasSizeAndResponsive(t *testing.T) {
 	w := GetResponsiveWidth(nil, 380, 10)
 	if w != 380 {
 		t.Errorf("Expected responsive width 380, got %f", w)
+	}
+}
+
+func TestNormalizeAnswerSliceMultiSelect(t *testing.T) {
+	multi := Question{Type: "多选题"}
+	single := Question{Type: "单选题"}
+
+	tests := []struct {
+		name  string
+		q     Question
+		input string
+		want  []string
+	}{
+		{"concatenated labels", multi, "ABC", []string{"A", "B", "C"}},
+		{"comma separated", multi, "A,B,C", []string{"A", "B", "C"}},
+		{"fullwidth with dunhao", multi, "Ａ、Ｂ、Ｃ", []string{"A", "B", "C"}},
+		{"space separated lowercase", multi, "a c", []string{"A", "C"}},
+		{"single label", multi, "A", []string{"A"}},
+		{"non-multi keeps token", single, "AB", []string{"AB"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NormalizeAnswerSlice(tc.input, tc.q)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("NormalizeAnswerSlice(%q, %s) = %v, want %v", tc.input, tc.q.Type, got, tc.want)
+			}
+		})
 	}
 }
