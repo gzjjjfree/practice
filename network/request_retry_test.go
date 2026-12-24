@@ -111,8 +111,9 @@ func TestDoRequest401RefreshReplay(t *testing.T) {
 	var seenTokens []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/auth/refresh" {
+			// 规范 3.1.2：刷新轮换签发新的 refresh_token，客户端必须持久化。
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok"}}`))
+			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
 			return
 		}
 		mu.Lock()
@@ -137,6 +138,10 @@ func TestDoRequest401RefreshReplay(t *testing.T) {
 	defer mu.Unlock()
 	if len(seenTokens) != 2 || seenTokens[0] != "Bearer oldtok" || seenTokens[1] != "Bearer newtok" {
 		t.Errorf("expected [oldtok newtok], got %v", seenTokens)
+	}
+	// 轮换后的 refresh_token 必须落盘（旧令牌已作废，未持久化则下次自动刷新必然失败）。
+	if got := ts.LoadRefreshToken(); got != "r2" {
+		t.Errorf("rotated refresh token not persisted: got %q, want r2", got)
 	}
 }
 

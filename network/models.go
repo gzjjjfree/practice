@@ -19,13 +19,14 @@ type LoginResp struct {
 // LoginData 登录成功后返回的用户信息。
 // 按 FRONTEND_API_GUIDE.md 3.1.1：/auth/login 与其他端点一致，返回
 // {code, msg, data:{...}} 包裹格式（见 LoginResp）。
+// 规范字段：user_id / username / role / token / refresh_token（破坏性变更：
+// 原 `refresh` 字段已统一为 `refresh_token`；登录响应不含 ip_address）。
 type LoginData struct {
-	Token     string `json:"token"`      // JWT 认证令牌
-	Refresh   string `json:"refresh"`    // 刷新令牌
-	UserID    int    `json:"user_id"`    // 用户 ID
-	Username  string `json:"username"`   // 用户名
-	Role      string `json:"role"`       // 角色："superadmin"、"admin" 或 "user"
-	IPAddress string `json:"ip_address"` // 登录 IP 地址
+	Token        string `json:"token"`         // Access Token（2 小时有效）
+	RefreshToken string `json:"refresh_token"` // Refresh Token（7 天有效，刷新时轮换）
+	UserID       int    `json:"user_id"`       // 用户 ID
+	Username     string `json:"username"`      // 用户名
+	Role         string `json:"role"`          // 角色："superadmin"、"admin" 或 "user"
 }
 
 // ==================== 题库列表相关 ====================
@@ -75,9 +76,12 @@ type ServerQuestion struct {
 // ==================== 考试相关 ====================
 
 // ExamSessionData 考试会话信息（/my-exams/start 等端点返回）。
+// 规范 3.5.2：questions 不含标准答案；remaining_sec 为剩余时间（秒），
+// 倒计时由前端自行递减。
 type ExamSessionData struct {
 	ExamSessionID string           `json:"exam_session_id"` // 会话 ID
-	Questions     []ServerQuestion `json:"questions"`       // 题目列表
+	Questions     []ServerQuestion `json:"questions"`       // 题目列表（不含 answer）
+	RemainingSec  int              `json:"remaining_sec"`   // 剩余时间（秒）
 }
 
 // ExamSubmitReq 提交考试答案的请求体。
@@ -127,11 +131,15 @@ type UserListResp struct {
 // ==================== 考试模板创建相关（管理员） ====================
 
 // CreateExamTemplateReq is the request body for creating an exam template.
+// 规范 3.4.2：题目一律内联固化进快照（D18 已删除 local_bank_key/server_bank_id）；
+// 逐题校验：type 受支持 / content 与 answer 非空 / score > 0 / 选择题 options ≥ 2 /
+// 选项键不含英文逗号 / 多选答案为逗号分隔的合法选项键。
 type CreateExamTemplateReq struct {
-	LocalBankKey string           `json:"local_bank_key,omitempty"` // local题库 storage key (one of)
-	ServerBankID int              `json:"server_bank_id,omitempty"` // server bank ID (one of)
-	StartTime    string           `json:"start_time"`               // "YYYY-MM-DD HH:mm"（规范 §13）
-	EndTime      string           `json:"end_time"`                 // "YYYY-MM-DD HH:mm"（规范 §13）
+	ExamName    string           `json:"exam_name"`    // 考试名称（≤ 255 字符）
+	DurationMin int              `json:"duration_min"` // 分钟，> 0 且 ≤ 1440
+	Questions   []ServerQuestion `json:"questions"`    // 完整题目对象数组（非空，固化快照）
+	StartTime   string           `json:"start_time"`   // "YYYY-MM-DD HH:mm"（空格分隔）
+	EndTime     string           `json:"end_time"`     // "YYYY-MM-DD HH:mm"，须晚于 start_time
 }
 
 // CreateExamTemplateResp is the response from exam template create API.
@@ -143,15 +151,16 @@ type CreateExamTemplateResp struct {
 
 // CreateAndPushReq is the request body for creating an exam template and pushing it to users.
 // This merges the two-step create+push into a single API call.
-// 按规范 §16/3.4.8：请求体仅含题目、模板参数与推送目标；题库来源由服务器记为
-// bank_source='client'，不传 local_bank_key/server_bank_id/question_ids/type_counts。
+// 按规范 3.4.8：请求体仅含题目、模板参数与推送目标；题目内联固化进快照（D18 后
+// 不再接受 local_bank_key/server_bank_id/question_ids 等来源字段），服务器记为
+// bank_source='local'。逐题校验同 3.4.2（违规回 400 带题目行号）。
 type CreateAndPushReq struct {
-	Questions     []ServerQuestion `json:"questions"`       // complete questions
-	ExamName      string           `json:"exam_name"`       // exam name
-	DurationMin   int              `json:"duration_min"`    // duration in minutes
-	StartTime     string           `json:"start_time"`      // "YYYY-MM-DD HH:mm"（规范 §13）
-	EndTime       string           `json:"end_time"`        // "YYYY-MM-DD HH:mm"（规范 §13）
-	TargetUserIDs []int            `json:"target_user_ids"` // target user IDs to push to
+	ExamName      string           `json:"exam_name"`       // 考试名称（≤ 255 字符）
+	DurationMin   int              `json:"duration_min"`    // 分钟，> 0 且 ≤ 1440
+	StartTime     string           `json:"start_time"`      // "YYYY-MM-DD HH:mm"（空格分隔）
+	EndTime       string           `json:"end_time"`        // "YYYY-MM-DD HH:mm"，须晚于 start_time
+	Questions     []ServerQuestion `json:"questions"`       // 完整题目对象（非空，固化快照）
+	TargetUserIDs []int            `json:"target_user_ids"` // 目标用户 ID，至少一个（自动去重）
 }
 
 // CreateAndPushResp is the response from create-and-push API.
@@ -176,7 +185,7 @@ type ExamTemplateItem struct {
 	QuestionCount int    `json:"question_count"`
 	StartTime     string `json:"start_time"`
 	EndTime       string `json:"end_time"`
-	BankSource    string `json:"bank_source"` // "local" or "server"
+	BankSource    string `json:"bank_source"` // 恒为 "local"（D18 后题目内联固化）
 	CreatedBy     int    `json:"created_by"`
 	CreatedAt     string `json:"created_at"`
 }
@@ -205,7 +214,7 @@ type MyExamItem struct {
 	DurationMin   int      `json:"duration_min"`
 	StartTime     string   `json:"start_time"`
 	EndTime       string   `json:"end_time"`
-	Status        string   `json:"status"`                    // "upcoming" / "active" / "in_progress" / "timeout" / "expired" / "completed"
+	Status        string   `json:"status"`                    // "upcoming" / "active" / "in_progress" / "timeout" / "completed"（取消为物理删除，无 cancelled/expired）
 	Score         *float64 `json:"score,omitempty"`           // nil = not taken
 	ExamSessionID string   `json:"exam_session_id,omitempty"` // session ID
 }
@@ -273,9 +282,12 @@ type RefreshResp struct {
 	Data RefreshData `json:"data"`
 }
 
-// RefreshData contains the new access token.
+// RefreshData contains the new access token and the rotated refresh token.
+// 按规范 3.1.2：刷新接口轮换签发新的 Access Token 与 Refresh Token，
+// 客户端必须持久化新的 refresh_token（旧令牌随即作废）。
 type RefreshData struct {
-	Token string `json:"token"`
+	Token        string `json:"token"`         // 新的 Access Token
+	RefreshToken string `json:"refresh_token"` // 轮换后的新 Refresh Token
 }
 
 // ==================== 用户管理相关 ====================
@@ -352,7 +364,9 @@ type BankDeleteResp struct {
 
 // ==================== 考试模板管理相关 ====================
 
-// TemplateItem is the response from list templates API.
+// TemplateItem is the response from list templates API（规范 3.4.1 列表项结构）.
+// 注意：列表项无 status 字段；question_type_distribution 为 object|null（omitempty，
+// 快照可解析时返回），消费方须判空。
 type TemplateItem struct {
 	TemplateID               int                      `json:"template_id"`
 	ExamName                 string                   `json:"exam_name"`
@@ -360,11 +374,10 @@ type TemplateItem struct {
 	QuestionCount            int                      `json:"question_count"`
 	StartTime                string                   `json:"start_time"`
 	EndTime                  string                   `json:"end_time"`
-	BankSource               string                   `json:"bank_source"` // "local" or "server"
+	BankSource               string                   `json:"bank_source"` // 恒为 "local"
 	CreatedBy                int                      `json:"created_by"`
 	CreatedAt                string                   `json:"created_at"`
-	Status                   string                   `json:"status"` // "draft" / "active" / "expired"
-	QuestionTypeDistribution QuestionTypeDistribution `json:"question_type_distribution"`
+	QuestionTypeDistribution *QuestionTypeDistribution `json:"question_type_distribution,omitempty"`
 }
 
 // QuestionTypeDistribution represents the per-type question counts in a template.
@@ -392,33 +405,6 @@ type TemplateUpdateResp struct {
 type TemplateDeleteResp struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
-}
-
-// TemplateDetailItem represents the detail of an exam template with per-type question counts.
-type TemplateDetailItem struct {
-	TemplateID    int    `json:"template_id"`
-	ExamName      string `json:"exam_name"`
-	DurationMin   int    `json:"duration_min"`
-	QuestionCount int    `json:"question_count"`
-	StartTime     string `json:"start_time"`
-	EndTime       string `json:"end_time"`
-	BankSource    string `json:"bank_source"` // "local" or "server"
-	CreatedBy     int    `json:"created_by"`
-	CreatedAt     string `json:"created_at"`
-	Status        string `json:"status"` // "draft" / "active" / "expired"
-	// Per-type question counts
-	SingleCount int `json:"single_count"` // 单选题数量
-	MultiCount  int `json:"multi_count"`  // 多选题数量
-	JudgeCount  int `json:"judge_count"`  // 判断题数量
-	BlankCount  int `json:"blank_count"`  // 填空题数量
-	EssayCount  int `json:"essay_count"`  // 问答题数量
-}
-
-// GetTemplateDetailResp is the response from template detail API.
-type GetTemplateDetailResp struct {
-	Code int                `json:"code"`
-	Msg  string             `json:"msg"`
-	Data TemplateDetailItem `json:"data"`
 }
 
 // CancelExamReq is the request body for canceling an exam.
@@ -476,9 +462,11 @@ type LoginLogItem struct {
 // ==================== 考试详情/结果相关 ====================
 
 // ExamResultItem represents a single question result in exam.
+// 规范 3.5.5：is_correct 为 bool|null——essay（问答题）为 null（待人工/AI 批改，
+// 暂不计分），客观题为 true/false。
 type ExamResultItem struct {
 	QuestionID    string            `json:"question_id"`
-	IsCorrect     bool              `json:"is_correct"`
+	IsCorrect     *bool             `json:"is_correct"` // nil = essay 待批改
 	UserAnswer    string            `json:"user_answer"`
 	CorrectAnswer string            `json:"correct_answer"`
 	QuestionType  string            `json:"question_type"`
@@ -650,4 +638,19 @@ type PauseResumeData struct {
 	Questions     []ServerQuestion  `json:"questions"`
 	Answers       map[string]string `json:"answers"`
 	RemainingSec  int               `json:"remaining_sec"`
+}
+
+// ==================== 保存考试答案（草稿/自动保存，规范 3.5.4a） ====================
+
+// SaveExamAnswersReq is the request body for saving draft exam answers.
+// 写入为全量覆盖：每次须携带完整已答映射，未包含的题目 ID 视为删除。
+type SaveExamAnswersReq struct {
+	ExamSessionID string            `json:"exam_session_id"`
+	Answers       map[string]string `json:"answers"`
+}
+
+// SaveExamAnswersResp is the response from save-answers API（无 data 字段）.
+type SaveExamAnswersResp struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
 }

@@ -23,3 +23,55 @@ BACKEND_DESIGN.md
 ARCH_NOTES.md
 AGENTS.md
 main
+
+# ===== Go 构建/测试产物 =====
+# Delve 调试器临时二进制（core/__debug_bin1972956320 曾被误提交）
+__debug_bin*
+# go test -c 生成的测试二进制
+*.test
+# 交叉编译产物（Windows/macOS/Linux）
+*.exe
+*.dll
+*.so
+*.dylib
+# go mod vendor 依赖目录（如启用 vendor 模式）
+vendor/
+# 测试覆盖率报告（go test -coverprofile）
+coverage.*
+
+# ===== 应用运行时数据（storageRelated 影子文件） =====
+*_错题集.json
+*_收藏集.json
+
+# ===== 字体/大体积资源（历史教训：MSYH*.TTC 曾入库导致仓库膨胀） =====
+*.TTC
+*.ttc
+
+# ===== 密钥与敏感文件 =====
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*
+
+# ===== 编辑器/操作系统杂项 =====
+# JetBrains 系 IDE 配置
+.idea/
+*.swp
+*.swo
+*~
+# macOS / Windows 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== 日志/临时文件 =====
+*.log
+*.tmp
+*.bak
+
+# ===== Python 辅助脚本（even_split.py 等） =====
+__pycache__/
+*.pyc
+.venv/
+venv/

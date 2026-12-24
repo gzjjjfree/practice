@@ -431,8 +431,8 @@ func (state *AppState) Login(username, password string, callback func(success bo
 			dispatchUI(func() { callback(false, "Token保存失败") })
 			return
 		}
-		if data.Refresh != "" {
-			if err := state.TokenStorage.SaveRefreshToken(data.Refresh); err != nil {
+		if data.RefreshToken != "" {
+			if err := state.TokenStorage.SaveRefreshToken(data.RefreshToken); err != nil {
 				// refresh token save failure is non-critical
 				_ = err
 			}
@@ -641,6 +641,8 @@ func (state *AppState) SubmitMyExamSubmission(callback func(success bool, result
 // ==================== 刷新 Token ====================
 
 // RefreshToken refreshes the access token using refresh token.
+// 规范 3.1.2：刷新轮换签发新的 refresh_token（旧令牌立即作废），必须持久化，
+// 否则下次自动刷新会携带已作废令牌而失败。
 func (state *AppState) RefreshToken(refreshToken string, callback func(success bool, token string, msg string)) {
 	go func() {
 		data, err := state.APIClient.RefreshToken(refreshToken)
@@ -653,9 +655,15 @@ func (state *AppState) RefreshToken(refreshToken string, callback func(success b
 			}
 
 			state.Token = data.Token
-			// Save the new refresh token
+			// Save the new access token and the rotated refresh token.
 			if data.Token != "" {
 				if err := state.TokenStorage.SaveToken(data.Token); err != nil {
+					// non-critical
+					_ = err
+				}
+			}
+			if data.RefreshToken != "" {
+				if err := state.TokenStorage.SaveRefreshToken(data.RefreshToken); err != nil {
 					// non-critical
 					_ = err
 				}
@@ -881,15 +889,6 @@ func (state *AppState) FetchTemplates(limit, offset int, callback func(success b
 	)
 }
 
-// GetTemplateDetail retrieves the detail of an exam template including per-type question counts.
-func (state *AppState) GetTemplateDetail(templateID int, callback func(success bool, detail *network.TemplateDetailItem, msg string)) {
-	doAPIRequest(state, "获取模板详情",
-		func() (*network.TemplateDetailItem, error) { return state.APIClient.GetTemplateDetail(templateID) },
-		func(msg string) { callback(false, nil, msg) },
-		func(detail *network.TemplateDetailItem) { callback(true, detail, "获取成功") },
-	)
-}
-
 // UpdateTemplate updates an existing exam template.
 func (state *AppState) UpdateTemplate(templateID int, req network.TemplateUpdateReq, callback func(success bool, msg string)) {
 	doAPIRequestVoid(state, "更新模板",
@@ -974,6 +973,24 @@ func (state *AppState) ResumeExam(examSessionID string, callback func(success bo
 		func(msg string) { callback(false, nil, msg) },
 		func(data *network.PauseResumeData) { callback(true, data, "考试已恢复") },
 	)
+}
+
+// SaveExamAnswers 持久化考试草稿答案（规范 3.5.4a，断线续答保护）。
+// 写入为全量覆盖：answers 须携带完整已答映射，未包含的题目 ID 视为删除。
+// 尽力而为语义（fire-and-forget）：草稿保存失败不阻断 UI——提交考试时仍会携带
+// 全量答案（POST /my-exams/submit 为权威路径），且 404/409/410（会话已提交/
+// 考试已结束/超时）均为预期状态。快照在调用线程完成，避免与后台协程并发读写 map。
+func (state *AppState) SaveExamAnswers(examSessionID string, answers map[string]string) {
+	if examSessionID == "" {
+		return
+	}
+	snapshot := make(map[string]string, len(answers))
+	for k, v := range answers {
+		snapshot[k] = v
+	}
+	go func() {
+		_ = state.APIClient.SaveExamAnswers(examSessionID, snapshot)
+	}()
 }
 
 // GetExamResult retrieves the detailed result of an exam.

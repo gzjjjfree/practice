@@ -30,33 +30,14 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 	// Template name
 	nameText := customElements.CreateLabel("📋 "+tmpl.ExamName, core.HexColor(core.TextPrimaryColor), core.FontSizeHeading, true, true, false)
 
-	// Status badge
-	statusColor := core.TextMutedColor
-	statusText := tmpl.Status
-	switch tmpl.Status {
-	case "draft":
-		statusColor = core.TextHintColor
-		statusText = core.TemplateStatusDraftText
-	case "active":
-		statusColor = core.BtnPrimaryBg
-		statusText = core.TemplateStatusActiveText
-	case "expired":
-		statusColor = core.ColorWrongBorder
-		statusText = core.TemplateStatusExpiredText
-	}
-	statusBadge := canvas.NewText("● "+statusText, core.HexColor(statusColor))
-	statusBadge.TextSize = core.TemplateStatusBadgeFontSize
-
 	// Info row
-	// Convert bank source to Chinese display
+	// 规范 3.4.1：bank_source 恒为 "local"（D18 后题目内联固化）。
 	bankSourceText := "未知来源"
 	switch tmpl.BankSource {
 	case "local":
 		bankSourceText = "本地题库"
-	case "server":
-		bankSourceText = "服务器题库"
-	case "client":
-		bankSourceText = "客户端"
+	default:
+		bankSourceText = tmpl.BankSource
 	}
 
 	infoParts := []string{
@@ -66,20 +47,23 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 	}
 
 	// Add per-type counts from QuestionTypeDistribution
-	if tmpl.QuestionTypeDistribution.SingleChoice > 0 {
-		infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeSingleChoice, tmpl.QuestionTypeDistribution.SingleChoice))
-	}
-	if tmpl.QuestionTypeDistribution.MultipleChoice > 0 {
-		infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeMultiChoice, tmpl.QuestionTypeDistribution.MultipleChoice))
-	}
-	if tmpl.QuestionTypeDistribution.TrueFalse > 0 {
-		infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeJudge, tmpl.QuestionTypeDistribution.TrueFalse))
-	}
-	if tmpl.QuestionTypeDistribution.FillBlank > 0 {
-		infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeFillIn, tmpl.QuestionTypeDistribution.FillBlank))
-	}
-	if tmpl.QuestionTypeDistribution.Essay > 0 {
-		infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeEssay, tmpl.QuestionTypeDistribution.Essay))
+	// 规范 3.4.1：question_type_distribution 为 object|null（omitempty），须判空。
+	if dist := tmpl.QuestionTypeDistribution; dist != nil {
+		if dist.SingleChoice > 0 {
+			infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeSingleChoice, dist.SingleChoice))
+		}
+		if dist.MultipleChoice > 0 {
+			infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeMultiChoice, dist.MultipleChoice))
+		}
+		if dist.TrueFalse > 0 {
+			infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeJudge, dist.TrueFalse))
+		}
+		if dist.FillBlank > 0 {
+			infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeFillIn, dist.FillBlank))
+		}
+		if dist.Essay > 0 {
+			infoParts = append(infoParts, fmt.Sprintf(core.TemplateTypeEssay, dist.Essay))
+		}
 	}
 
 	infoText := canvas.NewText(strings.Join(infoParts, "  |  "), core.HexColor(core.TextSecondaryColor))
@@ -115,7 +99,7 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 	btnRow := container.NewHBox(deleteBtn)
 
 	cardContent := container.NewVBox(
-		container.NewBorder(nameText, nil, statusBadge, nil, nil),
+		nameText,
 		container.NewGridWrap(fyne.NewSize(1, 8)),
 		infoText,
 		container.NewGridWrap(fyne.NewSize(1, 5)),

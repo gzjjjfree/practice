@@ -61,10 +61,11 @@ type MockAPIClient struct {
 func (m *MockAPIClient) GetToken() string      { return m.token }
 func (m *MockAPIClient) SetToken(token string) { m.token = token }
 func (m *MockAPIClient) Login(username, password string) (*network.LoginData, error) {
-	return &network.LoginData{Token: "mock-token", Refresh: "mock-refresh"}, nil
+	return &network.LoginData{Token: "mock-token", RefreshToken: "mock-refresh"}, nil
 }
 func (m *MockAPIClient) RefreshToken(refreshToken string) (*network.RefreshData, error) {
-	return &network.RefreshData{Token: "new-mock-token"}, nil
+	// 规范 3.1.2：刷新轮换签发新的 refresh_token。
+	return &network.RefreshData{Token: "new-mock-token", RefreshToken: "new-mock-refresh"}, nil
 }
 
 // 其他方法返回零值，仅用于满足接口要求
@@ -118,9 +119,6 @@ func (m *MockAPIClient) DeleteBank(displayName, ownerUsername string) error { re
 func (m *MockAPIClient) FetchTemplates(limit, offset int) ([]network.TemplateItem, int, error) {
 	return nil, 0, nil
 }
-func (m *MockAPIClient) GetTemplateDetail(templateID int) (*network.TemplateDetailItem, error) {
-	return nil, nil
-}
 func (m *MockAPIClient) UpdateTemplate(templateID int, req network.TemplateUpdateReq) error {
 	return nil
 }
@@ -139,6 +137,9 @@ func (m *MockAPIClient) PauseExam(req network.PauseExamReq) (*network.PauseResum
 }
 func (m *MockAPIClient) ResumeExam(req network.PauseExamReq) (*network.PauseResumeData, error) {
 	return nil, nil
+}
+func (m *MockAPIClient) SaveExamAnswers(examSessionID string, answers map[string]string) error {
+	return nil
 }
 func (m *MockAPIClient) GetExamResult(sessionID string) (*network.ExamDetailResult, error) {
 	return nil, nil

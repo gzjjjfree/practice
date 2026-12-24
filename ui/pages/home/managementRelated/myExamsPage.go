@@ -3,6 +3,7 @@ package managementRelated
 import (
 	"fmt"
 	"strings"
+	"time"
 	"image/color"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -16,11 +17,18 @@ import (
 	"github.com/gzjjjfree/practice/network"
 )
 
+// examAnswersSaveDebounce 是考试草稿答案（save-answers）的防抖间隔。
+// 规范 3.5.4a 建议作答过程中定期调用（如每题切换或每 30 秒）；
+// 此处按答案变更防抖 2 秒聚合写入，兼顾及时性与请求量。
+const examAnswersSaveDebounce = 2 * time.Second
+
 
 // renderMyExamPage 渲染考试题目页面。
 //
 // 功能说明：
-// 支持填空题/问答题的显示答案功能，以及单选题/多选题的答题和反馈。
+// 单选题/多选题/判断题以选项按钮作答（多选答案为英文逗号分隔选项键，规范 3.5.4a/9.x）；
+// 填空题/问答题以文本输入作答（规范 3.5.2：考试题目不含标准答案，交卷时由服务器批改）。
+// 答案实时写入 state.ExamAnswers 并经 save-answers 防抖落盘（断线续答保护）。
 //
 // 参数说明：
 //   - w: fyne.Window 类型，表示当前应用程序窗口对象。
@@ -28,17 +36,51 @@ import (
 //   - onBack: func() 类型，返回考试列表页面的回调函数（交卷后调用）。
 //
 // 核心业务逻辑：
-// 1. 维护题目状态跟踪变量（当前题目 ID、是否显示答案、多选题已选索引、单选错误/正确点击状态、多选题是否已提交）。
+// 1. 维护题目状态跟踪变量（当前题目 ID、多选题已选索引）。
 // 2. 定义 refreshExamUI 闭包函数，用于刷新考试 UI。
-// 3. 创建交卷按钮（红色），点击后弹出确认对话框，确认后提交考试并显示得分结果。
-// 4. 根据题目类型（填空题/问答题 vs 单选题/多选题）渲染不同的选项交互逻辑。
+// 3. 创建交卷按钮（红色），点击后弹出确认对话框，确认后先落盘草稿再提交考试并显示得分结果。
+// 4. 根据题目类型渲染选项交互（选择/判断题）或文本输入（填空/问答题）。
 // 5. 创建上一题、下一题导航按钮，支持题目切换。
 // 6. 使用 TouchInterceptor 实现滑动切换题目的功能。
 func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 	// 题目状态跟踪变量
 	var currentQID string                  // 当前题目 ID
-	var isMemorizeRevealed bool            // 是否已显示答案
 	var multiSelected = make(map[int]bool) // 多选题已选索引
+
+	// ==================== 草稿答案防抖保存（规范 3.5.4a） ====================
+	// scheduleSave：答案变更后防抖聚合，2 秒后将完整已答映射快照写入服务器。
+	// 快照在 UI 线程构造（不可变副本），避免与后台协程并发读写 map。
+	// flushSave：离开考试页/交卷前立即落盘，取消待触发的防抖定时器。
+	var saveTimer *time.Timer
+	scheduleSave := func() {
+		if state.ExamSessionID == "" {
+			return
+		}
+		snapshot := make(map[string]string, len(state.ExamAnswers))
+		for k, v := range state.ExamAnswers {
+			snapshot[k] = v
+		}
+		if saveTimer != nil {
+			saveTimer.Stop()
+		}
+		saveTimer = time.AfterFunc(examAnswersSaveDebounce, func() {
+			state.SaveExamAnswers(state.ExamSessionID, snapshot)
+		})
+	}
+	flushSave := func() {
+		if saveTimer != nil {
+			saveTimer.Stop()
+			saveTimer = nil
+		}
+		if state.ExamSessionID == "" {
+			return
+		}
+		snapshot := make(map[string]string, len(state.ExamAnswers))
+		for k, v := range state.ExamAnswers {
+			snapshot[k] = v
+		}
+		state.SaveExamAnswers(state.ExamSessionID, snapshot)
+	}
 
 	var refreshExamUI func() // 刷新考试 UI 的闭包函数
 	refreshExamUI = func() {
@@ -48,6 +90,9 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 		q := state.CurrentList[state.Index]
 
 		// 返回按钮
+		// backBtn: 返回按钮，标识符为 core.AdminBackBtnText。
+		// 功能与业务用途：点击该按钮可退出当前考试页面返回考试列表；退出前立即落盘草稿答案（save-answers），
+		// 配合 resume 接口实现断线续答。
 		backBtn := customElements.CreateButton(
 			core.AdminBackBtnText,
 			core.BackBtnWidth, core.BackBtnHeight,
@@ -60,6 +105,7 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 			fyne.TextWrapOff,     // 👈 不换行
 			fyne.TextTruncateOff, // 👈 不换行（截断）
 			func() {
+				flushSave()
 				onBack()
 			},
 		)
@@ -83,9 +129,11 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 					"确定",
 					"取消",
 					customElements.NewCenterRichText(core.MyExamsConfirmSubmitMsg),
-					func(confirm bool) bool {
-						if confirm {
-							state.SubmitMyExamSubmission(func(success bool, result *network.ExamResult, msg string) {
+				func(confirm bool) bool {
+					if confirm {
+						// 交卷前立即落盘草稿（submit 为权威路径，此处保证服务器草稿与提交一致）。
+						flushSave()
+						state.SubmitMyExamSubmission(func(success bool, result *network.ExamResult, msg string) {
 								if !success {
 									customElements.ShowCustomInformation(core.BankManageErrorMsgType, msg, w)
 									return
@@ -143,7 +191,6 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 		metaRow := container.NewBorder(nil, nil, metaLeft, summaryBtn, nil)
 
 		resetQuestionState := func() {
-			isMemorizeRevealed = false
 			multiSelected = make(map[int]bool)
 		}
 
@@ -152,10 +199,11 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 			resetQuestionState()
 			if ans, ok := state.ExamAnswers[q.ID]; ok && ans != "" && ans != "null" {
 				if q.Type == "多选题" {
-					for _, char := range ans {
-						charStr := string(char)
+					// 规范 3.5.4a/9.x：多选答案为英文逗号分隔的选项键（如 "A,C"）；
+					// splitAnswerParts 兼容 "A、C"、"AC" 等历史格式。
+					for _, label := range splitAnswerParts(ans) {
 						for idx, opt := range q.Options {
-							if opt.Label == charStr {
+							if opt.Label == label {
 								multiSelected[idx] = true
 								break
 							}
@@ -180,47 +228,28 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 		optionsBox.Add(marginBox2)
 
 		if q.Type == "填空题" || q.Type == "问答题" {
-			btnText := core.MyExamsShowAnswerBtnText
-			if isMemorizeRevealed {
-				btnText = core.MyExamsHideAnswerBtnText
+			// 规范 3.5.2：考试题目不含标准答案；填空/简答题通过文本输入作答，
+			// 答案写入 state.ExamAnswers 并经 save-answers（3.5.4a）持久化，
+			// 交卷时随 submit 全量提交由服务器批改（填空精确匹配，简答待人工批改）。
+			var answerEntry *widget.Entry
+			if q.Type == "问答题" {
+				answerEntry = widget.NewMultiLineEntry()
+				answerEntry.SetMinRowsVisible(4)
+			} else {
+				answerEntry = widget.NewEntry()
 			}
-			cardAColor := core.PageBgColor
-			if isMemorizeRevealed {
-				cardAColor = core.AnswerRevealBg
-			}
-			// answerToggleBtn: 显示答案/隐藏答案按钮，标识符为 core.MyExamsShowAnswerBtnText 或 core.MyExamsHideAnswerBtnText。
-			// 功能与业务用途：针对填空题和问答题，点击该按钮可切换是否显示题目答案。当未显示答案时显示"显示答案"，点击后变为"隐藏答案"并展示答案卡片。
-			cardA := customElements.CreateButton(
-				btnText, 0, 0,
-				core.HexColor(core.TextSecondaryColor),
-				core.HexColor(cardAColor),
-				core.HexColor(core.BorderLightColor),
-				1.5, 18,
-				true, false,
-				fyne.TextAlignCenter, // 👈 居中对齐
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
-
-					isMemorizeRevealed = !isMemorizeRevealed
-					refreshExamUI()
-				},
-			)
-			optionsBox.Add(cardA)
-
-			if isMemorizeRevealed {
-				ansStr := ""
-				if len(q.Options) > 0 {
-					ansStr = q.Options[0].Text
+			answerEntry.PlaceHolder = "请输入你的答案"
+			// 先回填已存答案再挂 OnChanged，避免程序化赋值触发保存。
+			answerEntry.Text = state.ExamAnswers[q.ID]
+			answerEntry.OnChanged = func(val string) {
+				if strings.TrimSpace(val) == "" {
+					delete(state.ExamAnswers, q.ID)
+				} else {
+					state.ExamAnswers[q.ID] = val
 				}
-				lblB := core.CreateOptionLabel(ansStr)
-				bgB := canvas.NewRectangle(core.HexColor(core.ColorCorrectBg))
-				bgB.StrokeColor = core.HexColor(core.ColorCorrectBorder)
-				bgB.StrokeWidth = core.AnswerRevealStrokeWidth
-				bgB.CornerRadius = core.AnswerRevealCornerRadius
-				cardB := container.NewStack(bgB, container.NewPadded(lblB))
-				optionsBox.Add(cardB)
+				scheduleSave()
 			}
+			optionsBox.Add(answerEntry)
 		} else {
 			for i, opt := range q.Options {
 				optIndex := i
@@ -283,13 +312,16 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 								}
 							}
 							if len(sel) > 0 {
-								state.ExamAnswers[q.ID] = strings.Join(sel, "")
+								// 规范 3.5.4a/9.x：多选答案必须为英文逗号分隔的选项键（如 "A,C"）。
+								state.ExamAnswers[q.ID] = strings.Join(sel, ",")
 							} else {
 								delete(state.ExamAnswers, q.ID)
 							}
+							scheduleSave()
 							refreshExamUI()
 						} else {
 							state.ExamAnswers[q.ID] = optLetter
+							scheduleSave()
 							refreshExamUI()
 						}
 					})

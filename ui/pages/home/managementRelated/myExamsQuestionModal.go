@@ -203,7 +203,9 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 			}
 			localQuestions[i] = core.Question{
 				ID:      item.QuestionID,
-				Type:    item.QuestionType,
+				// 规范 3.5.5：question_type 为线格式（英文），规范化为中文 UI 题型
+				// （幂等，兼容历史中文数据），确保 ShowPractice 题型分支正确匹配。
+				Type:    uiQuestionType(item.QuestionType),
 				Content: item.Content,
 				Options: convertedOpts,
 				Answers: answers,

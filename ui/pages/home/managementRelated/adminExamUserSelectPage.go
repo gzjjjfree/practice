@@ -316,16 +316,18 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 						}
 						score := 1.0
 						if ws.typeScores != nil {
-							if sc, ok := ws.typeScores[lq.Type]; ok {
+							if sc, ok := ws.typeScores[lq.Type]; ok && sc > 0 {
 								score = sc
 							}
 						}
+						// 规范 3.4.8：题型为线格式（英文）；多选答案为逗号分隔选项键（"A,C"）；
+						// 填空/问答按文本拼接；score 必须 > 0（违规回 400 带行号）。
 						questions = append(questions, network.ServerQuestion{
 							ID:         lq.ID,
-							Type:       lq.Type,
+							Type:       wireQuestionType(lq.Type),
 							Content:    lq.Content,
 							Options:    opts,
-							Answer:     strings.Join(lq.Answers, ""),
+							Answer:     joinAnswersForWire(lq.Type, lq.Answers),
 							Difficulty: lq.Difficulty,
 							Score:      score,
 						})
@@ -340,16 +342,19 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 							score = 1.0
 						}
 						if ws.typeScores != nil {
-							if sc, ok := ws.typeScores[sq.Type]; ok && sc > 0 {
+							// typeScores 以中文题型为 key；服务器题型可能为线格式，先规范化。
+							if sc, ok := ws.typeScores[uiQuestionType(sq.Type)]; ok && sc > 0 {
 								score = sc
 							}
 						}
+						// 服务器题库题型可能为线格式（英文）或历史中文格式，统一规范化；
+						// 多选答案统一为逗号分隔选项键。
 						questions = append(questions, network.ServerQuestion{
 							ID:         sqID,
-							Type:       sq.Type,
+							Type:       wireQuestionType(sq.Type),
 							Content:    sq.Content,
 							Options:    sq.Options,
-							Answer:     sq.Answer,
+							Answer:     wireAnswer(sq.Type, sq.Answer),
 							Difficulty: sq.Difficulty,
 							Score:      score,
 						})
@@ -366,8 +371,8 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 				TargetUserIDs: targetUserIDs,
 			}
 
-			// 规范 §16/3.4.8：create-and-push 不传 local_bank_key/server_bank_id，
-			// 题库来源由服务器记为 bank_source='client'。
+			// 规范 3.4.8/D18：create-and-push 不传 local_bank_key/server_bank_id，
+			// 题目内联固化进快照，题库来源由服务器记为 bank_source='local'。
 
 			state.CreateAndPushExam(req, func(success bool, data *network.CreateAndPushData, msg string) {
 				ws.createBtn.Enable()

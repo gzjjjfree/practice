@@ -2,6 +2,7 @@ package managementRelated
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"fyne.io/fyne/v2"
@@ -12,6 +13,105 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
 )
+
+// ==================== 题型/答案线格式规范化 ====================
+//
+// 规范 3.3.4/3.4.2/3.4.8/3.5.2：服务器端题型线格式为英文
+// （single_choice/multiple_choice/true_false/fill_blank/essay），多选答案必须为
+// 英文逗号分隔的选项键（如 "A,C"）。本地 UI/练习模式使用中文题型（core.QType*）。
+// 以下助手做双向规范化，且幂等（英文输入原样通过，兼容历史中文数据）。
+
+// wireQuestionType 将题型规范化为服务器线格式（英文）。
+// 接受中文 UI 题型与英文线题型两种输入。
+func wireQuestionType(t string) string {
+	switch strings.TrimSpace(t) {
+	case core.QTypeSingleChoice, "single_choice":
+		return "single_choice"
+	case core.QTypeMultiChoice, "multiple_choice":
+		return "multiple_choice"
+	case core.QTypeJudge, "true_false":
+		return "true_false"
+	case core.QTypeFillIn, "fill_blank":
+		return "fill_blank"
+	case core.QTypeEssay, "essay":
+		return "essay"
+	default:
+		return strings.TrimSpace(t)
+	}
+}
+
+// uiQuestionType 将服务器线题型（英文）或中文题型规范化为中文 UI 题型。
+func uiQuestionType(t string) string {
+	switch strings.TrimSpace(t) {
+	case "single_choice":
+		return core.QTypeSingleChoice
+	case "multiple_choice":
+		return core.QTypeMultiChoice
+	case "true_false":
+		return core.QTypeJudge
+	case "fill_blank":
+		return core.QTypeFillIn
+	case "essay":
+		return core.QTypeEssay
+	default:
+		return strings.TrimSpace(t)
+	}
+}
+
+// isOptionLabelRun 报告字符串是否全部为选项标签 A-I（与 core.isAllOptionLabels 同口径）。
+func isOptionLabelRun(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < 'A' || r > 'I' {
+			return false
+		}
+	}
+	return true
+}
+
+// splitAnswerParts 按分隔符切分答案并规范化字母（全角→半角、小写→大写），
+// 纯选项标签连写（如 "ABC"）拆分为单字母。
+func splitAnswerParts(answer string) []string {
+	norm := core.NormalizeAnswerLabel(answer)
+	var parts []string
+	for _, part := range strings.FieldsFunc(norm, func(r rune) bool {
+		return r == ',' || r == '，' || r == '、' || r == ' ' || r == '\t'
+	}) {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if len([]rune(part)) > 1 && isOptionLabelRun(part) {
+			for _, ch := range part {
+				parts = append(parts, string(ch))
+			}
+		} else {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+// wireAnswer 将答案规范化为服务器线格式：多选题答案为英文逗号分隔的选项键
+// （如 "A,C"）；其他题型原样返回。兼容 "A、C"、"AC"、"Ａ，Ｃ" 等历史格式。
+func wireAnswer(qType string, answer string) string {
+	if wireQuestionType(qType) != "multiple_choice" {
+		return answer
+	}
+	return strings.Join(splitAnswerParts(answer), ",")
+}
+
+// joinAnswersForWire 将本地题目的答案切片拼接为服务器线格式答案字符串。
+// 多选：逗号分隔选项键（"A,C"）；单选/判断：单个选项键；
+// 填空/问答：直接拼接文本（本地转换按字符拆分，拼接可还原原文）。
+func joinAnswersForWire(qType string, answers []string) string {
+	if wireQuestionType(qType) == "multiple_choice" {
+		return strings.Join(answers, ",")
+	}
+	return strings.Join(answers, "")
+}
 
 
 
@@ -144,7 +244,7 @@ func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 //   - endTime: 考试结束时间
 //   - selectedUsers: 已选目标用户 ID 集合
 //   - selectedTemplateID: 选中的模板 ID（0 = 未选择）
-//   - templateDetail: 模板详情（含每种题型的数量）
+//   - templateDetail: 选中的模板列表项（含 question_type_distribution 题型分布，可能为 nil）
 //   - typeCounts: 每种题型的自定义数量（从模板加载后可修改），key为题型名称
 //   - examParamsConfirmed: 考试设置是否已确认
 //   - qListVBox: 题目列表容器
@@ -182,8 +282,8 @@ type AdminExamCreateState struct {
 	// 目标用户
 	selectedUsers map[int]bool // 已选用户 ID 集合
 	// 模板相关
-	selectedTemplateID int                         // 选中的模板 ID（0 = 未选择）
-	templateDetail     *network.TemplateDetailItem // 模板详情（含每种题型的数量）
+	selectedTemplateID int                  // 选中的模板 ID（0 = 未选择）
+	templateDetail     *network.TemplateItem // 模板列表项（含 question_type_distribution，可能为 nil）
 	// 每种题型的自定义数量（从模板加载后可修改）
 	typeCounts map[string]int // 每种题型的数量，key 为题型名称
 	// 每种题型的分值

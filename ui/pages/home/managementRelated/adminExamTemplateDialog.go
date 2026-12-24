@@ -31,27 +31,29 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 		for _, ti := range templateInfos {
 			if formatTemplateInfo(ti) == s {
 				ws.selectedTemplateID = ti.Item.TemplateID
-				if ti.Detail != nil {
-					ws.templateDetail = ti.Detail
+				item := ti.Item // 复制列表项，避免持有循环变量引用
+				ws.templateDetail = &item
+				// 规范 3.4.1：question_type_distribution 为 object|null（快照不可解析时为 nil），须判空。
+				if dist := item.QuestionTypeDistribution; dist != nil {
 					ws.typeCounts = map[string]int{
-						"单选题": ti.Detail.SingleCount,
-						"多选题": ti.Detail.MultiCount,
-						"判断题": ti.Detail.JudgeCount,
-						"填空题": ti.Detail.BlankCount,
-						"问答题": ti.Detail.EssayCount,
+						"单选题": dist.SingleChoice,
+						"多选题": dist.MultipleChoice,
+						"判断题": dist.TrueFalse,
+						"填空题": dist.FillBlank,
+						"问答题": dist.Essay,
 					}
 					if ws.nameEntry != nil {
-						ws.nameEntry.SetText(ti.Item.ExamName)
+						ws.nameEntry.SetText(item.ExamName)
 					}
 					if ws.durationEntry != nil {
-						ws.durationEntry.SetText(fmt.Sprintf("%d", ti.Item.DurationMin))
+						ws.durationEntry.SetText(fmt.Sprintf("%d", item.DurationMin))
 					}
 					if ws.typeEntries != nil {
-						ws.typeEntries["单选题"].SetText(fmt.Sprintf("%d", ti.Detail.SingleCount))
-						ws.typeEntries["多选题"].SetText(fmt.Sprintf("%d", ti.Detail.MultiCount))
-						ws.typeEntries["判断题"].SetText(fmt.Sprintf("%d", ti.Detail.JudgeCount))
-						ws.typeEntries["填空题"].SetText(fmt.Sprintf("%d", ti.Detail.BlankCount))
-						ws.typeEntries["问答题"].SetText(fmt.Sprintf("%d", ti.Detail.EssayCount))
+						ws.typeEntries["单选题"].SetText(fmt.Sprintf("%d", dist.SingleChoice))
+						ws.typeEntries["多选题"].SetText(fmt.Sprintf("%d", dist.MultipleChoice))
+						ws.typeEntries["判断题"].SetText(fmt.Sprintf("%d", dist.TrueFalse))
+						ws.typeEntries["填空题"].SetText(fmt.Sprintf("%d", dist.FillBlank))
+						ws.typeEntries["问答题"].SetText(fmt.Sprintf("%d", dist.Essay))
 					}
 				}
 				break
@@ -125,6 +127,8 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 //
 // 功能说明：
 // 将选中的模板参数（考试名称、考试时长、各题型数量）应用到考试设置页面的输入框中。
+// 题型数量来自模板列表项的 question_type_distribution（规范 3.4.1）；分布为 nil
+// （快照不可解析）时仅应用名称与时长，题型数量保持用户当前设置。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
@@ -154,23 +158,29 @@ func applyTemplate(ws *AdminExamCreateState) {
 		}
 	}
 
-	singleCount := ws.templateDetail.SingleCount
+	dist := ws.templateDetail.QuestionTypeDistribution
+	if dist == nil {
+		// 快照不可解析：无题型分布可应用，仅保留名称/时长设置。
+		return
+	}
+
+	singleCount := dist.SingleChoice
 	if singleCount > bankCounts["单选题"] {
 		singleCount = bankCounts["单选题"]
 	}
-	multiCount := ws.templateDetail.MultiCount
+	multiCount := dist.MultipleChoice
 	if multiCount > bankCounts["多选题"] {
 		multiCount = bankCounts["多选题"]
 	}
-	judgeCount := ws.templateDetail.JudgeCount
+	judgeCount := dist.TrueFalse
 	if judgeCount > bankCounts["判断题"] {
 		judgeCount = bankCounts["判断题"]
 	}
-	blankCount := ws.templateDetail.BlankCount
+	blankCount := dist.FillBlank
 	if blankCount > bankCounts["填空题"] {
 		blankCount = bankCounts["填空题"]
 	}
-	essayCount := ws.templateDetail.EssayCount
+	essayCount := dist.Essay
 	if essayCount > bankCounts["问答题"] {
 		essayCount = bankCounts["问答题"]
 	}

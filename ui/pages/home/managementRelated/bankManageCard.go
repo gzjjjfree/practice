@@ -438,10 +438,18 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 			}
 			newStorageKey = fmt.Sprintf("%sData_%s_%d", fileExt, fileName, timestamp)
 
+			// 规范 3.3.5：服务器题库题型为线格式（英文）；本地练习模式使用中文题型。
+			// 保存前规范化为中文，确保与 parser/练习流程兼容（幂等：中文输入原样通过）。
+			localQuestions := make([]parser.QuestionItem, 0, len(detail.Questions))
+			for _, q := range detail.Questions {
+				q.Type = uiQuestionType(q.Type)
+				localQuestions = append(localQuestions, q)
+			}
+
 			bankData := parser.BankData{
 				DisplayName: parser.ExtractFileName(newStorageKey),
 				StorageKey:  newStorageKey,
-				Questions:   detail.Questions,
+				Questions:   localQuestions,
 			}
 
 			jsonData, err := json.Marshal(bankData)

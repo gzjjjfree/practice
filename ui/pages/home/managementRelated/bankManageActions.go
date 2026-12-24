@@ -63,15 +63,18 @@ func downloadBankForOwner(w fyne.Window, state *core.AppState, bank *network.Ban
 //
 // 核心业务逻辑：
 //
-//	遍历输入的 questions 切片，提取每道题的 ID、Type、Content、Answer、Options、Difficulty 字段，构造为 network.ImportQuestionItem 并返回。
+//	遍历输入的 questions 切片，提取每道题的 ID、Type、Content、Answer、Options、Difficulty 字段，
+//	构造为 network.ImportQuestionItem 并返回。按规范 3.3.4：题型转换为线格式（英文），
+//	多选题答案转换为英文逗号分隔的选项键（如 "A,C"）。导入接口不校验题目内容，
+//	内容校验发生在创建考试模板/创建并推送的快照固化阶段（3.4.2/3.4.8）。
 func convertToImportQuestions(questions []parser.QuestionItem) []network.ImportQuestionItem {
 	var result []network.ImportQuestionItem
 	for _, q := range questions {
 		result = append(result, network.ImportQuestionItem{
 			ID:         q.ID,
-			Type:       q.Type,
+			Type:       wireQuestionType(q.Type),
 			Content:    q.Content,
-			Answer:     q.Answer,
+			Answer:     wireAnswer(q.Type, q.Answer),
 			Options:    q.Options,
 			Difficulty: q.Difficulty,
 		})

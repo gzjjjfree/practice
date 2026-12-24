@@ -74,14 +74,14 @@ func ShowMyExams(w fyne.Window, state *core.AppState, backToHome func()) {
 			for _, exam := range exams {
 				examItem := exam
 				examCard := buildMyExamCard(w, &examItem, state, func() {
-					// Start this exam
-					startExamInSession(w, state, &examItem, func() {
+					// Start this exam（规范 3.5.2：/my-exams/start）
+					startExamInSession(w, state, &examItem, false, func() {
 						// Refresh the list after returning from exam
 						ShowMyExams(w, state, backToHome)
 					})
 				}, func() {
-					// Continue this exam
-					startExamInSession(w, state, &examItem, func() {
+					// Continue this exam（规范 3.5.4：/my-exams/resume，回填已保存答案）
+					startExamInSession(w, state, &examItem, true, func() {
 						// Refresh the list after returning from exam
 						ShowMyExams(w, state, backToHome)
 					})
@@ -283,7 +283,7 @@ func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppSta
 	)
 }
 
-// startExamInSession 在全屏会话中启动考试。
+// startExamInSession 在全屏会话中启动（或继续）考试。
 //
 // 功能说明：
 // 从服务器获取题目并转换为本地格式，然后渲染考试页面。
@@ -292,15 +292,41 @@ func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppSta
 //   - w: fyne.Window 类型，表示当前应用程序窗口对象。
 //   - state: *core.AppState 类型，表示全局应用状态对象。
 //   - exam: *network.MyExamItem 类型，表示考试项的数据结构，包含考试 ID、名称等信息。
+//   - resume: bool 类型，true 表示"继续考试"（规范 3.5.4：走 /my-exams/resume，
+//     回填此前 save-answers 保存的草稿答案与剩余时间）；false 表示"开始考试"
+//     （规范 3.5.2：走 /my-exams/start，幂等返回已有会话）。
 //   - onBack: func() 类型，返回考试列表页面的回调函数。
 //
 // 核心业务逻辑：
-// 1. 调用 state.StartMyExam 从服务器获取考试的题目列表和会话 ID。
-// 2. 将服务器返回的题目格式转换为本地 core.Question 格式。
-// 3. 更新 AppState 中的当前题目列表、索引、标题、会话 ID 和答案映射。
-// 4. 调用 renderMyExamPage 渲染考试题目页面。
-func startExamInSession(w fyne.Window, state *core.AppState, exam *network.MyExamItem, onBack func()) {
-	// 启动考试会话
+// 1. resume=false：调用 state.StartMyExam 获取题目列表和会话 ID（答案从空开始）。
+// 2. resume=true：调用 state.ResumeExam 获取题目、已保存答案与剩余时间（断线续答）。
+// 3. 将服务器题目（线格式英文题型）转换为本地 core.Question（中文题型）。
+// 4. 更新 AppState 中的当前题目列表、索引、标题、会话 ID 和答案映射。
+// 5. 调用 renderMyExamPage 渲染考试题目页面。
+func startExamInSession(w fyne.Window, state *core.AppState, exam *network.MyExamItem, resume bool, onBack func()) {
+	if resume {
+		sessionID := exam.ExamSessionID
+		if sessionID == "" {
+			// 无会话 ID：回退到开始考试流程（服务器幂等返回已有会话）。
+			startExamFlow(w, state, exam, onBack)
+			return
+		}
+		state.ResumeExam(sessionID, func(success bool, data *network.PauseResumeData, msg string) {
+			if !success {
+				// 续考失败（会话不存在/考试已结束/超时）：提示并刷新列表以更新状态。
+				customElements.ShowCustomInformation("错误", msg, w)
+				onBack()
+				return
+			}
+			enterExamSession(w, state, exam, data.ExamSessionID, data.Questions, data.Answers, onBack)
+		})
+		return
+	}
+	startExamFlow(w, state, exam, onBack)
+}
+
+// startExamFlow 执行"开始考试"流程（规范 3.5.2 /my-exams/start）。
+func startExamFlow(w fyne.Window, state *core.AppState, exam *network.MyExamItem, onBack func()) {
 	state.StartMyExam(exam.ExamID, func(success bool, sessionID string, questions []network.ServerQuestion, msg string) {
 		if !success {
 			if strings.Contains(msg, "考试已超时") || strings.Contains(msg, "exam has timeout") || strings.Contains(msg, "timeout") {
@@ -317,56 +343,69 @@ func startExamInSession(w fyne.Window, state *core.AppState, exam *network.MyExa
 			}
 			return
 		}
+		enterExamSession(w, state, exam, sessionID, questions, nil, onBack)
+	})
+}
 
-		// 将服务器题目转换为本地格式
-		localQuestions := make([]core.Question, len(questions))
-		for i, q := range questions {
-			var convertedOpts []core.Option
-			for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"} {
-				if text, ok := q.Options[k]; ok && text != "" {
-					convertedOpts = append(convertedOpts, core.Option{Label: k, Text: text})
+// enterExamSession 将服务器题目转换为本地格式、写入考试会话状态并渲染考试页面。
+// savedAnswers 为续考时服务端回填的已保存答案（开始考试时为 nil）。
+func enterExamSession(w fyne.Window, state *core.AppState, exam *network.MyExamItem, sessionID string, questions []network.ServerQuestion, savedAnswers map[string]string, onBack func()) {
+	// 将服务器题目转换为本地格式
+	// 规范 3.5.2：题型为线格式（英文），规范化为中文 UI 题型；考试进行中不含标准答案。
+	localQuestions := make([]core.Question, len(questions))
+	for i, q := range questions {
+		var convertedOpts []core.Option
+		for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"} {
+			if text, ok := q.Options[k]; ok && text != "" {
+				convertedOpts = append(convertedOpts, core.Option{Label: k, Text: text})
+			}
+		}
+		if len(convertedOpts) == 0 {
+			for label, text := range q.Options {
+				if text != "" {
+					convertedOpts = append(convertedOpts, core.Option{Label: label, Text: text})
 				}
 			}
-			if len(convertedOpts) == 0 {
-				for label, text := range q.Options {
-					if text != "" {
-						convertedOpts = append(convertedOpts, core.Option{Label: label, Text: text})
-					}
-				}
-			}
-			var answers []string
+		}
+		var answers []string
+		if wireQuestionType(q.Type) == "multiple_choice" {
+			answers = splitAnswerParts(q.Answer)
+		} else {
 			for _, char := range q.Answer {
 				answers = append(answers, string(char))
 			}
-			if len(answers) == 0 && q.Answer != "" {
-				answers = append(answers, q.Answer)
-			}
-
-			score := q.Score
-			if score <= 0 {
-				score = 1.0
-			}
-
-			localQuestions[i] = core.Question{
-				ID:         fmt.Sprintf("%v", q.ID),
-				Type:       q.Type,
-				Content:    q.Content,
-				Options:    convertedOpts,
-				Answers:    answers,
-				Difficulty: q.Difficulty,
-				Score:      score,
-			}
+		}
+		if len(answers) == 0 && q.Answer != "" {
+			answers = append(answers, q.Answer)
 		}
 
-		state.CurrentList = localQuestions
-		state.ModeMu.Lock()
-		state.Index = 0
-		state.Title = exam.BankName
-		state.ModeMu.Unlock()
-		state.ExamSessionID = sessionID
-		state.ExamAnswers = make(map[string]string)
+		score := q.Score
+		if score <= 0 {
+			score = 1.0
+		}
 
-		// 渲染考试 UI
-		renderMyExamPage(w, state, onBack)
-	})
+		localQuestions[i] = core.Question{
+			ID:         fmt.Sprintf("%v", q.ID),
+			Type:       uiQuestionType(q.Type),
+			Content:    q.Content,
+			Options:    convertedOpts,
+			Answers:    answers,
+			Difficulty: q.Difficulty,
+			Score:      score,
+		}
+	}
+
+	state.CurrentList = localQuestions
+	state.ModeMu.Lock()
+	state.Index = 0
+	state.Title = exam.BankName
+	state.ModeMu.Unlock()
+	state.ExamSessionID = sessionID
+	state.ExamAnswers = make(map[string]string)
+	for k, v := range savedAnswers {
+		state.ExamAnswers[k] = v
+	}
+
+	// 渲染考试 UI
+	renderMyExamPage(w, state, onBack)
 }

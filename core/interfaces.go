@@ -35,18 +35,20 @@ type ExamAPI interface {
 	SubmitMyExam(examSessionID string, answers map[string]string) (*network.ExamResult, error)
 	PauseExam(req network.PauseExamReq) (*network.PauseResumeData, error)
 	ResumeExam(req network.PauseExamReq) (*network.PauseResumeData, error)
+	SaveExamAnswers(examSessionID string, answers map[string]string) error
 	GetExamResult(sessionID string) (*network.ExamDetailResult, error)
 	CancelExam(req network.CancelExamReq) (*network.CancelData, error)
 	ExportResults(templateID, examID int, format string) ([]network.ExportResultItem, error)
 }
 
 // TemplateAPI 考试模板管理相关接口。
+// 规范中不存在 GET /templates/{id}/detail 端点：题型分布由列表项的
+// question_type_distribution（object|null）承载，故无 GetTemplateDetail。
 type TemplateAPI interface {
 	CreateExamTemplate(req network.CreateExamTemplateReq) (*network.ExamTemplateItem, error)
 	PushExam(templateID int, targetUserIDs []int) error
 	CreateAndPushExam(req network.CreateAndPushReq) (*network.CreateAndPushData, error)
 	FetchTemplates(limit, offset int) ([]network.TemplateItem, int, error)
-	GetTemplateDetail(templateID int) (*network.TemplateDetailItem, error)
 	UpdateTemplate(templateID int, req network.TemplateUpdateReq) error
 	DeleteTemplate(templateID int) error
 }

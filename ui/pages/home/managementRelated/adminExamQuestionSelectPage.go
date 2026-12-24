@@ -3,7 +3,6 @@ package managementRelated
 import (
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -247,14 +246,15 @@ func renderServerQuestions(ws *AdminExamCreateState) {
 
 	for _, q := range ws.serverQuestions {
 		localQ := serverQuestionToLocal(&q)
+		// 题型按规范化后的中文 UI 题型匹配（服务器线格式为英文，typeCounts key 为中文）。
 		required := 0
 		if ws.typeCounts != nil {
-			required = ws.typeCounts[q.Type]
+			required = ws.typeCounts[localQ.Type]
 		}
 		if required == 0 {
 			continue
 		}
-		groupedMap[q.Type] = append(groupedMap[q.Type], *localQ)
+		groupedMap[localQ.Type] = append(groupedMap[localQ.Type], *localQ)
 	}
 
 	for _, qType := range typeOrder {
@@ -319,40 +319,42 @@ func buildTemplateSelectBtn(ws *AdminExamCreateState, state *core.AppState, w fy
 	)
 }
 
+// tplInfo 模板选择对话框的展示单元。
+// 规范 3.4.1：模板列表项自带 question_type_distribution（object|null），
+// 不存在 GET /templates/{id}/detail 端点，故无需二次拉取详情。
 type tplInfo struct {
-	Item      network.TemplateItem
-	Detail    *network.TemplateDetailItem
-	HasDetail bool
+	Item network.TemplateItem
 }
 
 // formatTemplateInfo 格式化模板信息字符串，包含考试名称、总题数及各题型题数分布。
 //
 // 功能说明：
 // 将模板信息格式化为可读的字符串，格式为"考试名称（共 X 题）[单选题X/多选题Y/判断题Z/填空题W/问答题V]"。
+// question_type_distribution 为 nil（快照不可解析）时仅显示名称与总题数。
 //
 // 输入参数：
-//   - ti: tplInfo，包含模板基本信息、详情信息及是否有详情的结构体。
+//   - ti: tplInfo，包含模板列表项的结构体。
 //
 // 返回值：
 //   - string：格式化后的模板信息字符串。
 func formatTemplateInfo(ti tplInfo) string {
 	info := fmt.Sprintf("%s（共 %d 题）", ti.Item.ExamName, ti.Item.QuestionCount)
-	if ti.HasDetail && ti.Detail != nil {
+	if dist := ti.Item.QuestionTypeDistribution; dist != nil {
 		var parts []string
-		if ti.Detail.SingleCount > 0 {
-			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeSingleChoice, ti.Detail.SingleCount))
+		if dist.SingleChoice > 0 {
+			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeSingleChoice, dist.SingleChoice))
 		}
-		if ti.Detail.MultiCount > 0 {
-			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeMultiChoice, ti.Detail.MultiCount))
+		if dist.MultipleChoice > 0 {
+			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeMultiChoice, dist.MultipleChoice))
 		}
-		if ti.Detail.JudgeCount > 0 {
-			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeJudge, ti.Detail.JudgeCount))
+		if dist.TrueFalse > 0 {
+			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeJudge, dist.TrueFalse))
 		}
-		if ti.Detail.BlankCount > 0 {
-			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeFillIn, ti.Detail.BlankCount))
+		if dist.FillBlank > 0 {
+			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeFillIn, dist.FillBlank))
 		}
-		if ti.Detail.EssayCount > 0 {
-			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeEssay, ti.Detail.EssayCount))
+		if dist.Essay > 0 {
+			parts = append(parts, fmt.Sprintf("%s%d", core.QTypeEssay, dist.Essay))
 		}
 		if len(parts) > 0 {
 			info += " [" + strings.Join(parts, "/") + "]"
@@ -361,10 +363,11 @@ func formatTemplateInfo(ti tplInfo) string {
 	return info
 }
 
-// showTemplateSelectDialog 显示模板选择对话框，从服务器获取模板列表及详情供用户选择。
+// showTemplateSelectDialog 显示模板选择对话框，从服务器获取模板列表供用户选择。
 //
 // 功能说明：
-// 从服务器获取可用模板列表，并并发获取每个模板的详细信息，然后显示模板详情选择对话框供用户选择并应用模板参数。
+// 从服务器获取可用模板列表（规范 3.4.1，列表项自带题型分布），显示模板选择对话框
+// 供用户选择并应用模板参数。无需逐模板拉取详情（规范中不存在该端点）。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
@@ -384,28 +387,9 @@ func showTemplateSelectDialog(ws *AdminExamCreateState, state *core.AppState, w 
 
 		tplInfos := make([]tplInfo, len(templates))
 		for i, tmpl := range templates {
-			tplInfos[i] = tplInfo{Item: tmpl, HasDetail: false}
+			tplInfos[i] = tplInfo{Item: tmpl}
 		}
 
-		var fetchedCount int
-		var mu sync.Mutex
-
-		for i := range tplInfos {
-			tmplID := tplInfos[i].Item.TemplateID
-			go func(idx int, id int) {
-				state.GetTemplateDetail(id, func(success bool, detail *network.TemplateDetailItem, detailMsg string) {
-					mu.Lock()
-					defer mu.Unlock()
-					if success && detail != nil {
-						tplInfos[idx].Detail = detail
-						tplInfos[idx].HasDetail = true
-					}
-					fetchedCount++
-					if fetchedCount == len(tplInfos) {
-						showTemplateDetailDialog(ws, tplInfos, w)
-					}
-				})
-			}(i, tmplID)
-		}
+		showTemplateDetailDialog(ws, tplInfos, w)
 	})
 }

@@ -272,6 +272,8 @@ func formatQuestionID(id interface{}) string {
 //
 // 功能说明：
 // 将服务器题库的题目数据（network.ServerQuestion）转换为本地题目结构体（core.Question），以便在UI中统一处理。
+// 规范 3.3.5：服务器题型为线格式（英文），此处规范化为中文 UI 题型（幂等，兼容历史中文数据）；
+// 多选题答案按线格式（逗号分隔选项键，如 "A,C"）切分，兼容 "A、C"、"AC" 等历史格式。
 //
 // 输入参数：
 //   - q: *network.ServerQuestion，服务器题库题目对象。
@@ -284,13 +286,17 @@ func serverQuestionToLocal(q *network.ServerQuestion) *core.Question {
 		opts = append(opts, core.Option{Label: label, Text: text})
 	}
 	var answers []string
-	for _, ch := range q.Answer {
-		answers = append(answers, string(ch))
+	if wireQuestionType(q.Type) == "multiple_choice" {
+		answers = splitAnswerParts(q.Answer)
+	} else {
+		for _, ch := range q.Answer {
+			answers = append(answers, string(ch))
+		}
 	}
 
 	return &core.Question{
 		ID:         formatQuestionID(q.ID),
-		Type:       q.Type,
+		Type:       uiQuestionType(q.Type),
 		Content:    q.Content,
 		Options:    opts,
 		Answers:    answers,

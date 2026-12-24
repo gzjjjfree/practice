@@ -258,6 +258,9 @@ func (c *APIClient) SubmitMyExam(examSessionID string, answers map[string]string
 // ==================== 刷新 Token ====================
 
 // RefreshToken refreshes the access token using refresh token.
+// 规范 3.1.2：刷新接口轮换签发新的 Access Token 与 Refresh Token（旧 refresh 立即作废），
+// 因此这里在更新内存令牌的同时持久化轮换后的 refresh_token——否则下一次 401 自动刷新
+// 会携带已作废的旧令牌而失败，用户被迫重新登录。
 func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
 	req := RefreshReq{
 		RefreshToken: refreshToken,
@@ -273,6 +276,12 @@ func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
 	}
 
 	c.SetToken(resp.Data.Token)
+	if resp.Data.RefreshToken != "" {
+		if storage := NewTokenStorage(); storage != nil {
+			// 持久化失败不阻断刷新（内存令牌已更新）；下次刷新仍可用旧文件值重试。
+			_ = storage.SaveRefreshToken(resp.Data.RefreshToken)
+		}
+	}
 	return &resp.Data, nil
 }
 
@@ -522,22 +531,6 @@ func ptrInt(p *int) int {
 	return *p
 }
 
-// GetTemplateDetail retrieves the detail of an exam template including per-type question counts.
-func (c *APIClient) GetTemplateDetail(templateID int) (*TemplateDetailItem, error) {
-	var resp GetTemplateDetailResp
-	endpoint := fmt.Sprintf("/templates/%d/detail", templateID)
-
-	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	if resp.Code != 0 {
-		return nil, newServerCodeError(endpoint, resp.Code, resp.Msg)
-	}
-
-	return &resp.Data, nil
-}
-
 // DeleteTemplate deletes an exam template.
 func (c *APIClient) DeleteTemplate(templateID int) error {
 	var resp TemplateDeleteResp
@@ -752,6 +745,27 @@ func (c *APIClient) ResumeExam(req PauseExamReq) (*PauseResumeData, error) {
 	}
 
 	return &resp.Data, nil
+}
+
+// SaveExamAnswers saves draft exam answers for断线续答（规范 3.5.4a）.
+// 写入为全量覆盖：answers 须携带完整已答映射，未包含的题目 ID 视为删除。
+// 仅未提交会话且考试未结束时可保存；404=会话不存在/已提交，409=考试已结束，410=超过 end_time。
+func (c *APIClient) SaveExamAnswers(examSessionID string, answers map[string]string) error {
+	req := SaveExamAnswersReq{
+		ExamSessionID: examSessionID,
+		Answers:       answers,
+	}
+	var resp SaveExamAnswersResp
+
+	if err := c.doRequest("POST", "/my-exams/save-answers", req, &resp); err != nil {
+		return err
+	}
+
+	if resp.Code != 0 {
+		return newServerCodeError("/my-exams/save-answers", resp.Code, resp.Msg)
+	}
+
+	return nil
 }
 
 // GetExamResult retrieves the detailed result of an exam.

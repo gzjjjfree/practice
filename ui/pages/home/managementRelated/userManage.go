@@ -521,7 +521,14 @@ func showUpdateUserDialog(w fyne.Window, state *core.AppState, user *network.Use
 				dialogDial.Hide()
 			}
 			if success {
-				customElements.ShowCustomInformation(core.TemplateManageSuccessMsgType, core.UserManageUpdateSuccessMsg, w)
+				successMsg := core.UserManageUpdateSuccessMsg
+				// 规范 S1：请求体携带 password 时，服务器递增该用户令牌版本号，
+				// 其名下所有已签发 access/refresh 令牌立即失效（刷新亦 401），
+				// 该用户需要重新登录。仅改 username/role 不作废令牌。
+				if newPassword != "" {
+					successMsg += "\n该用户需要重新登录"
+				}
+				customElements.ShowCustomInformation(core.TemplateManageSuccessMsgType, successMsg, w)
 				if onUpdated != nil {
 					onUpdated()
 				}
