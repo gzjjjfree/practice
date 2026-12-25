@@ -21,6 +21,19 @@ import (
 	"github.com/gzjjjfree/practice/storageRelated"
 )
 
+// optionIndexByLabel 返回 q 中 Label 等于 label 的选项下标，未找到返回 -1。
+// 选项 Label 是全链路的权威标识：ConvertBankQuestion 只收录非空选项，标签可能
+// 有洞（如 A、C、D），q.Answers 存的也是归一化 Label。Label→选项下标的换算
+// 必须经本函数，禁止 label[0]-'A' 之类的字符运算，否则标签有洞的题会错位。
+func optionIndexByLabel(q core.Question, label string) int {
+	for i, opt := range q.Options {
+		if opt.Label == label {
+			return i
+		}
+	}
+	return -1
+}
+
 // removeQuestionFromList 从当前练习列表中移除指定题目，并根据模式执行对应的持久化操作。
 // mode 取值："修正题目"（从题库永久删除并写盘）、"错题练习"（移出错题集）、"收藏练习"（移出收藏集）。
 // 返回 true 表示已处理删除；false 表示当前模式不支持删除本题（调用方仅需刷新 UI）。
@@ -411,17 +424,16 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 					historyLetters := strings.Split(historyAns, ",")
 					for _, letter := range historyLetters {
 						letter = strings.TrimSpace(letter)
-						if len(letter) == 1 {
-							idx := int(letter[0] - 'A')
-							if idx >= 0 && idx < len(q.Options) {
-								multiSelected[idx] = true
-							}
+						if idx := optionIndexByLabel(q, letter); idx >= 0 {
+							multiSelected[idx] = true
 						}
 					}
 					multiSubmitted = true
 				} else {
-					if len(historyAns) == 1 {
-						clickedIdx := int(historyAns[0] - 'A')
+					// 历史记录存的是 Label，按 Label 找回选项下标（标签可能有洞，
+					// 不能用 letter[0]-'A' 位置换算）。
+					clickedIdx := optionIndexByLabel(q, historyAns)
+					if clickedIdx >= 0 {
 						isHistoryCorrect := false
 						for _, correctLetter := range q.Answers {
 							if correctLetter == historyAns {
@@ -434,8 +446,7 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 						} else {
 							singleWrongClicked[clickedIdx] = true
 							for _, correctLetter := range q.Answers {
-								if len(correctLetter) == 1 {
-									cIdx := int(correctLetter[0] - 'A')
+								if cIdx := optionIndexByLabel(q, correctLetter); cIdx >= 0 {
 									singleCorrectClicked[cIdx] = true
 								}
 							}
@@ -549,7 +560,10 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 					continue
 				}
 
-				optLetter := string(rune('A' + optIndex))
+				// Label 是选项的权威标识（标签可能有洞，如 A、C、D），
+				// 渲染、正确答案比对与答题记录统一使用 opt.Label，
+				// 禁止位置字母换算（'A'+下标），否则与 q.Answers 错位导致判分错误。
+				optLetter := opt.Label
 				optPrefix := optLetter + "."
 
 				// 1. 左侧序号：使用 canvas.NewText 统一设置字号
@@ -676,9 +690,9 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 								scheduleAutoAdvance(time.Duration(core.SingleCorrectDelay) * time.Millisecond)
 							} else {
 								singleWrongClicked[optIndex] = true
+								// 按 Label 找回正确答案选项的下标并高亮（标签可能有洞）。
 								for _, correctLetter := range q.Answers {
-									if len(correctLetter) == 1 {
-										cIdx := int(correctLetter[0] - 'A')
+									if cIdx := optionIndexByLabel(q, correctLetter); cIdx >= 0 {
 										singleCorrectClicked[cIdx] = true
 									}
 								}
@@ -768,10 +782,12 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 				if multiSubmitted || len(multiSelected) == 0 {
 					return // 已提交或未选择时不可提交
 				}
+				// 多选答案记录选项 Label（权威标识），与 q.Answers 同源可比；
+				// 禁止 'A'+下标 位置换算，否则标签有洞的题判分错误。
 				var userAnsList []string
 				for i := range q.Options {
 					if multiSelected[i] {
-						userAnsList = append(userAnsList, string(rune('A'+i)))
+						userAnsList = append(userAnsList, q.Options[i].Label)
 					}
 				}
 				userAnsStr := strings.Join(userAnsList, ",")
