@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gzjjjfree/practice/core"
@@ -127,11 +128,30 @@ const saveDebounceDelay = 500 * time.Millisecond
 //   - 快照与写盘之间 CurrentFileName 被 UI 题库切换改写，导致旧题库快照写进新题库
 //     的 {名称}_答题记录.json / _错题集.json。
 type practiceSnapshot struct {
+	gen      uint64                       // 捕获时分配的单调递增写入序号，用于落盘排序（较新快照最后落盘）
 	bankName string                       // 调度时捕获的题库显示名（已清洗）
 	records  map[string]map[string]string // ModeRecords 深拷贝
 	indices  map[string]int               // ModeIndices 拷贝（含当前 Index）
 	wrongIDs []string                     // WrongSet 中激活的题目 ID
 }
+
+// 快照落盘的串行化与新旧排序机制（同步保存 SavePracticeProgress 与防抖异步保存
+// SavePracticeProgressAsync 共享 writePracticeSnapshot 落盘）：
+//   - snapshotGenSeq：全局单调计数器。序号在 takePracticeSnapshot 持 ModeMu 时分配，
+//     ModeMu 串行化状态捕获，故序号顺序与捕获顺序一致——后捕获的快照序号必然更大。
+//   - snapshotWriteMu：串行化所有快照落盘，使"序号判定 + 文件写入"成为原子操作，
+//     并发的同步/异步保存不会交错写同一组影子文件。
+//   - lastSnapshotGen：记录每个题库（键为清洗后的 bankName）最新落盘的快照序号。
+//     序号小于该值的快照视为过时，直接跳过，绝不覆盖磁盘上更新的数据。
+//
+// 由此保证"较新快照最后落盘"：旧的防抖异步快照即使晚于较新的同步快照完成，
+// 也会因序号过旧而被跳过；反之同步保存也不会被先前的异步任务覆盖。
+var (
+	snapshotGenSeq  uint64
+	snapshotWriteMu sync.Mutex
+	// lastSnapshotGen 仅在 snapshotWriteMu 内读写，无需额外加锁。
+	lastSnapshotGen = make(map[string]uint64)
+)
 
 // takePracticeSnapshot 按全项目锁序（先 ModeMu 后 PracticeRecordsMu；SetsMu 独立，
 // 不与 ModeMu 嵌套）捕获不可变快照。应在 UI 线程调度保存任务时调用；同步落盘路径
@@ -143,13 +163,17 @@ type practiceSnapshot struct {
 // 迭代会竞态（可能触发 "concurrent map iteration and map write" panic 或复制出脏数据）。
 func takePracticeSnapshot(state *core.AppState) practiceSnapshot {
 	state.ModeMu.Lock()
+	// 写入序号在 ModeMu 内分配：ModeMu 串行化状态捕获，序号顺序与捕获顺序一致，
+	// 落盘时据此判定快照新旧（见 writePracticeSnapshot），保证同一题库较新快照
+	// 最后落盘、较旧快照不覆盖新记录。
+	snap := practiceSnapshot{gen: atomic.AddUint64(&snapshotGenSeq, 1)}
 	// 考试详情回看（只读）会话：跳过一切持久化——返回空快照，writePracticeSnapshot
 	// 因 bankName 为空跳过落盘。回看交互（切题/点选答案）只影响内存展示状态，
 	// 考试答案以服务端为准，不得回写本地题库影子文件。门控置于 ModeIndices 回填
 	// 之前，回看导航也不会污染 ModeIndices。
 	if state.ReviewOnly {
 		state.ModeMu.Unlock()
-		return practiceSnapshot{}
+		return snap
 	}
 	// 题库标识在调度时捕获（而非写盘时读取可变的 CurrentFileName）。
 	bankName := SanitizeBankName(state.CurrentFileName)
@@ -190,17 +214,35 @@ func takePracticeSnapshot(state *core.AppState) practiceSnapshot {
 	}
 	state.SetsMu.Unlock()
 
-	return practiceSnapshot{bankName: bankName, records: records, indices: indices, wrongIDs: wrongIDs}
+	snap.bankName = bankName
+	snap.records = records
+	snap.indices = indices
+	snap.wrongIDs = wrongIDs
+	return snap
 }
 
 // writePracticeSnapshot 把捕获的快照落盘（答题记录 + 错题集）。目标路径由快照中的
 // bankName 推导，数据全部来自快照，绝不读取可变全局状态——因此可安全地在后台
 // goroutine 中调用，且不会因题库切换/登出而写错题库或写入空数据。
 // 文件 IO 不持任何状态锁（快照已不可变），与全项目"锁内不落盘"约定一致。
+//
+// 写入排序（同步保存与防抖异步保存共享本函数）：所有快照写入经 snapshotWriteMu
+// 串行化，且按捕获序号（gen）判定新旧——若同一题库已有更新序号的快照落盘，本快照
+// （较旧）直接跳过，绝不覆盖磁盘上的新记录。由此保证"较新快照最后落盘"：旧的
+// 异步快照即使晚于较新的同步快照完成，也会因序号过旧而被跳过；同步保存同样
+// 不会被先前的异步任务覆盖。序号判定与文件写入在同一持锁区间内原子完成。
 func writePracticeSnapshot(snap practiceSnapshot) {
 	if snap.bankName == "" {
 		return
 	}
+
+	snapshotWriteMu.Lock()
+	// 较旧快照不得覆盖较新快照：序号小于该题库最新落盘序号时跳过本次写入。
+	if snap.gen < lastSnapshotGen[snap.bankName] {
+		snapshotWriteMu.Unlock()
+		return
+	}
+	lastSnapshotGen[snap.bankName] = snap.gen
 
 	// 边界清洗已在 takePracticeSnapshot 捕获 bankName 时完成；shadowFilePath 内部
 	// 再次清洗属纵深防御。
@@ -224,7 +266,10 @@ func writePracticeSnapshot(snap practiceSnapshot) {
 			slog.Warn("atomic write wrong set failed", "file", fileName, "err", err)
 		}
 	}
+	snapshotWriteMu.Unlock()
 
+	// 存储容量监测为只读探测（目录遍历），置于 snapshotWriteMu 之外执行，
+	// 避免持锁做 I/O 阻塞其他快照写入。
 	CheckStorageSpace()
 }
 
@@ -233,6 +278,10 @@ func writePracticeSnapshot(snap practiceSnapshot) {
 // goroutine 会在调用方返回后继续运行（写盘），与后续访问产生竞态/进度丢失。
 // snap 只在任务创建时写入、回调运行时读取，两处均在 saveDebounceMu 内完成，
 // 建立明确的 happens-before 边（避免 -race 报告快照读写竞态）。
+//
+// timer 必须在任务发布进 saveDebounce 之前完成初始化（见 SavePracticeProgressAsync）：
+// 任务一经发布，并发读者（再次调度/Flush）就会立即读取 p.timer；timer 字段的
+// 全部读写均须在 saveDebounceMu 内完成，发布与初始化原子化以杜绝 nil timer 窗口。
 type pendingSave struct {
 	snap  practiceSnapshot
 	timer *time.Timer
@@ -255,6 +304,9 @@ var (
 // 影子文件，绝不读取 CurrentFileName/ModeRecords 等可变状态——题库切换/登出并发
 // 时不会写错题库或写回空数据。连续调用时仅保留最后一次写入，磁盘 IO 在后台
 // goroutine 中执行，不阻塞 UI 线程。
+//
+// 发布时序约定：新任务必须"先初始化 timer、再发布进 saveDebounce"，且两步在
+// 同一次 saveDebounceMu 持锁内原子完成（详见函数内注释与 pendingSave 文档）。
 func SavePracticeProgressAsync(state *core.AppState) {
 	snap := takePracticeSnapshot(state)
 
@@ -272,9 +324,14 @@ func SavePracticeProgressAsync(state *core.AppState) {
 		saveInflight[p] = struct{}{}
 	}
 	p := &pendingSave{done: make(chan struct{}), snap: snap}
-	saveDebounce[state] = p
-	saveDebounceMu.Unlock()
-
+	// 先初始化 timer，再发布任务——两步必须在同一次持锁内原子完成。任务一旦
+	// 进入 saveDebounce，并发的 SavePracticeProgressAsync（防抖重置路径）或
+	// FlushPendingSaves（冲刷路径）就会读取 p.timer；若先发布后赋值，对方可能
+	// 在该窗口读到 nil timer，(*time.Timer).Stop/Reset 对 nil 接收者直接 panic
+	// （空指针解引用），且 p.timer 的无锁写入与锁内读取构成数据竞态。timer 的
+	// 全部读写都发生在 saveDebounceMu 内，经互斥锁建立 happens-before 边。
+	// time.AfterFunc 非阻塞（仅注册 runtime timer），持锁调用安全；回调若在
+	// 持锁期间到期，只会阻塞等待 saveDebounceMu，不会死锁。
 	p.timer = time.AfterFunc(saveDebounceDelay, func() {
 		saveDebounceMu.Lock()
 		snap := p.snap
@@ -292,6 +349,8 @@ func SavePracticeProgressAsync(state *core.AppState) {
 		delete(saveInflight, p)
 		saveDebounceMu.Unlock()
 	})
+	saveDebounce[state] = p
+	saveDebounceMu.Unlock()
 }
 
 // FlushPendingSaves 立即执行所有待写入的防抖任务（用于应用退出、登出、切换题库等
@@ -305,6 +364,9 @@ func SavePracticeProgressAsync(state *core.AppState) {
 // 写入顺序保证"新数据最后落盘"：先等待 in-flight（较旧快照）任务完成，再触发并
 // 等待 saveDebounce（较新快照）任务。in-flight 任务是已被更新快照替换的旧任务，
 // 若放任其写盘晚于新任务完成，旧数据会覆盖新数据；先排空旧任务即杜绝此覆盖。
+// 此外 writePracticeSnapshot 的序号判定（见 snapshotGenSeq/lastSnapshotGen）是更根本
+// 的排序保证：任何较旧快照（含被普通同步保存挤掉的异步任务）落盘时都会因序号过旧
+// 被跳过，本函数的等待主要服务于调用方的 happens-before（回调 goroutine 不再存活）。
 func FlushPendingSaves() {
 	saveDebounceMu.Lock()
 	inflight := make([]*pendingSave, 0, len(saveInflight))
@@ -338,6 +400,10 @@ func FlushPendingSaves() {
 // SavePracticeProgress 同步保存当前模式记录、模式索引与错题集到磁盘。
 // 复用 takePracticeSnapshot + writePracticeSnapshot，与异步防抖路径共享同一
 // 快照/落盘逻辑：快照在调用时捕获（含当前 Index），文件 IO 在锁释放后执行。
+//
+// 写入排序：本同步保存与防抖异步保存经 writePracticeSnapshot 的序号判定参与同一
+// 排序——同步快照捕获于调用时刻，序号必然大于此前调度的异步任务快照；即使旧的
+// 异步快照晚于本同步快照完成落盘，也会因序号过旧被跳过，不会覆盖磁盘上的新记录。
 func SavePracticeProgress(state *core.AppState) {
 	writePracticeSnapshot(takePracticeSnapshot(state))
 }
