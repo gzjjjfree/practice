@@ -178,26 +178,40 @@ func GetBankDisplayName(storageKey string) string {
 }
 
 // LoadAndRenderBank 从本地加载指定题库并刷新界面状态。
+//
+// 读取与解析在临时数据上完成，题库标识只有在加载成功后才更新：失败时保留
+// 当前题库的题目与练习会话，避免"新题库标识 + 旧题目"的不一致状态。
+// 成功时先完整重置练习会话（Questions/CurrentList/Index/ModeRecords/记录等），
+// 再写入新题目，防止旧题库的会话数据残留或污染新题库的答题记录（见
+// ResetPracticeSession 的文档与 storageRelated 的切换站点回归测试）。
 func LoadAndRenderBank(w fyne.Window, state *core.AppState, targetKey string) {
-	state.CurrentStorageKey = targetKey
-	state.CurrentFileName = GetBankDisplayName(targetKey)
-
 	storageDir := GetStorageDir()
 	absoluteReadPath := filepath.Join(storageDir, targetKey+".json")
 
-	if bankData, err := LoadBankDataCached(absoluteReadPath); err == nil {
-		if bankData.DisplayName != "" {
-			state.CurrentFileName = bankData.DisplayName
-		}
-		core.SyncQuestionsToState(state, bankData)
-		LoadRecordsForCurrentBank(state)
-		LoadPracticeRecordsFromLocal(state)
-		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", state.CurrentStorageKey)
-	} else {
-		// 题库文件缺失/损坏时题目无法恢复，记录失败文件与原因便于排查。
-		slog.Warn("failed to load bank file, questions not restored", "file", absoluteReadPath, "err", err)
-		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", "")
+	bankData, err := LoadBankDataCached(absoluteReadPath)
+	if err != nil {
+		// 题库文件缺失/损坏时题目无法恢复，保留当前题库与会话状态，不更新
+		// CurrentStorageKey/CurrentFileName，UI 仍指向旧题库。
+		slog.Warn("failed to load bank file, keeping current bank", "target", targetKey, "file", absoluteReadPath, "err", err)
+		return
 	}
+
+	displayName := bankData.DisplayName
+	if displayName == "" {
+		displayName = GetBankDisplayName(targetKey)
+	}
+
+	state.CurrentStorageKey = targetKey
+	state.CurrentFileName = displayName
+
+	// 先重置会话再写入新题目（顺序守住：ResetPracticeSession 会清空 Questions，
+	// 若反过来先同步新题目再重置，新题目会被清掉）。
+	state.ResetPracticeSession()
+	core.SyncQuestionsToState(state, bankData)
+
+	LoadRecordsForCurrentBank(state)
+	LoadPracticeRecordsFromLocal(state)
+	fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", state.CurrentStorageKey)
 }
 
 // ShowBankFileOpenDialog 打开并处理题库文件导入
@@ -283,15 +297,6 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 
 			if isNewAlias {
 				fileName = GenerateUniqueBankFileName(storageDir, originalFileName)
-			} else {
-				for _, oldName := range oldFileNames {
-					if err := os.Remove(filepath.Join(storageDir, oldName)); err != nil {
-						// 删除失败时保留旧文件并记录：不再静默忽略。此时旧文件与
-						// 新文件并存，旧数据不丢失，用户可在题库列表中辨别。
-						slog.Error("failed to remove old bank file before overwrite", "file", oldName, "err", err)
-						continue
-					}
-				}
 			}
 
 			progDialog := dialog.NewCustomWithoutButtons("读取中", widget.NewProgressBarInfinite(), w)
@@ -329,6 +334,18 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 				slog.Error("failed to store uploaded bank file", "file", fileName, "storageKey", storageKey, "err", err)
 				customElements.ShowCustomInformation("存储失败", fmt.Sprintf("无法存储文件 %s: %v", fileName, err), w)
 				return
+			}
+
+			// 新文件成功落盘后才删除旧文件（覆盖语义）。此前任一步（解析/序列化/
+			// 写盘）失败时旧题库文件完整保留，杜绝"先删后写"造成的数据丢失窗口。
+			// 删除失败仅留痕：新旧文件并存，旧数据不丢失，用户可在题库列表中辨别。
+			if !isNewAlias {
+				for _, oldName := range oldFileNames {
+					if err := os.Remove(filepath.Join(storageDir, oldName)); err != nil {
+						slog.Error("failed to remove old bank file after overwrite", "file", oldName, "err", err)
+						continue
+					}
+				}
 			}
 
 			fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", storageKey)
@@ -487,15 +504,20 @@ func LoadRecordsForCurrentBank(state *core.AppState) {
 // The file stores Question.ID strings verbatim, including non-numeric IDs such as
 // UUIDs. Legacy files written before that (a []int array) are still accepted: an
 // unmarshal into []string that fails is retried as []int and converted.
+//
+// 损坏保护：文件存在但读取/校验/解析失败时，先将原文件隔离改名（.corrupt.*）
+// 保留原始字节，再返回空集合——否则后续保存会直接覆盖原路径，损坏数据被永久
+// 覆盖丢失。文件缺失（正常情况）不隔离。
 func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 	resultSet := make(map[string]bool)
-	if state.CurrentFileName == "" {
+
+	// 边界清洗：CurrentFileName 可能来自题库文件内容/服务器数据，含分隔符/".."
+	// 时直接拼接会逃逸存储目录；清洗后为空（无效名称）时返回空集合。
+	absolutePath := shadowFilePath(state.CurrentFileName, suffix)
+	if absolutePath == "" {
 		return resultSet
 	}
-
-	fileName := state.CurrentFileName + "_" + suffix + ".json"
-	storageDir := GetStorageDir()
-	absolutePath := filepath.Join(storageDir, fileName)
+	fileName := filepath.Base(absolutePath)
 
 	bytesData, err := ReadFileWithChecksum(absolutePath)
 	if err != nil {
@@ -503,6 +525,9 @@ func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 		// 读取/校验失败时留痕，避免损坏文件被静默当作空集合。
 		if !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("failed to read set file, treating as empty", "file", fileName, "err", err)
+			// 文件存在但损坏：隔离保留原始字节，防止后续保存覆盖原路径后
+			// 数据永久丢失（可人工从 .corrupt 文件恢复）。
+			quarantineCorruptFile(absolutePath)
 		}
 		return resultSet
 	}
@@ -513,6 +538,8 @@ func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 		var numericIDs []int
 		if err2 := json.Unmarshal(bytesData, &numericIDs); err2 != nil {
 			slog.Warn("parse file failed, file may be corrupted", "file", fileName, "err", err2)
+			// 新旧格式均解析失败：按损坏文件隔离，保留原始字节。
+			quarantineCorruptFile(absolutePath)
 		} else {
 			idList = make([]string, 0, len(numericIDs))
 			for _, id := range numericIDs {
@@ -528,18 +555,22 @@ func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 }
 
 // LoadPracticeRecordsFromLocal loads ModeRecords and ModeIndices from disk.
+//
+// 损坏保护：同 LoadSetFromLocal——文件存在但读取/校验/解析失败时先隔离改名
+// （.corrupt.*）保留原始字节再使用空记录，防止后续保存覆盖原路径后数据永久
+// 丢失。文件缺失（正常情况）不隔离。
 func LoadPracticeRecordsFromLocal(state *core.AppState) {
-	if state.CurrentFileName == "" {
+	// 边界清洗：CurrentFileName 可能来自题库文件内容/服务器数据，含分隔符/".."
+	// 时直接拼接会逃逸存储目录；清洗后为空（无效名称）时按无记录处理。
+	absolutePath := shadowFilePath(state.CurrentFileName, "答题记录")
+	if absolutePath == "" {
 		state.ModeMu.Lock()
 		state.ModeRecords = make(map[string]map[string]string)
 		state.ModeIndices = make(map[string]int)
 		state.ModeMu.Unlock()
 		return
 	}
-
-	fileName := state.CurrentFileName + "_答题记录.json"
-	storageDir := GetStorageDir()
-	absolutePath := filepath.Join(storageDir, fileName)
+	fileName := filepath.Base(absolutePath)
 
 	bytesData, err := ReadFileWithChecksum(absolutePath)
 	if err != nil {
@@ -547,6 +578,9 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 		// 读取/校验失败时留痕，避免损坏文件被静默当作空记录。
 		if !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("failed to read records file, using empty records", "file", fileName, "err", err)
+			// 文件存在但损坏：隔离保留原始字节，防止后续保存覆盖原路径后
+			// 数据永久丢失（可人工从 .corrupt 文件恢复）。
+			quarantineCorruptFile(absolutePath)
 		}
 		state.ModeMu.Lock()
 		state.ModeRecords = make(map[string]map[string]string)
@@ -557,8 +591,20 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 
 	var storageData PracticeStorageData
 	err = json.Unmarshal(bytesData, &storageData)
+	useNewFormat := err == nil && storageData.Records != nil
+
+	// 兼容旧格式：顶层直接是 map[string]map[string]string。
+	var oldRecords map[string]map[string]string
+	corrupted := false
+	if !useNewFormat {
+		if err := json.Unmarshal(bytesData, &oldRecords); err != nil {
+			slog.Warn("parse records failed, using empty records", "file", fileName, "err", err)
+			corrupted = true
+		}
+	}
+
 	state.ModeMu.Lock()
-	if err == nil && storageData.Records != nil {
+	if useNewFormat {
 		state.ModeRecords = storageData.Records
 		if storageData.Indices != nil {
 			state.ModeIndices = storageData.Indices
@@ -566,12 +612,7 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 			state.ModeIndices = make(map[string]int)
 		}
 	} else {
-		var oldRecords map[string]map[string]string
-		err = json.Unmarshal(bytesData, &oldRecords)
-		if err != nil {
-			slog.Warn("parse records failed, using empty records", "file", fileName, "err", err)
-			state.ModeRecords = make(map[string]map[string]string)
-		} else if oldRecords == nil {
+		if corrupted || oldRecords == nil {
 			state.ModeRecords = make(map[string]map[string]string)
 		} else {
 			state.ModeRecords = oldRecords
@@ -589,4 +630,10 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 		state.Index = state.ModeIndices[state.Title]
 	}
 	state.ModeMu.Unlock()
+
+	// 损坏文件隔离：不持锁做磁盘操作（与全项目"锁内不落盘"约定一致），
+	// 锁释放后改名保留原始字节。
+	if corrupted {
+		quarantineCorruptFile(absolutePath)
+	}
 }

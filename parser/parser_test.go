@@ -83,7 +83,8 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 	}
 
 	// Test SanitizeBankData: control characters are stripped, HTML is preserved
-	// (rendered as plain text), and length limits are enforced rune-safely.
+	// (rendered as plain text), and over-limit content is reported as an error
+	// instead of being silently truncated.
 	dirtyBank := &BankData{
 		DisplayName: "Safe\x00Name",
 		StorageKey:  "safe_key",
@@ -96,7 +97,9 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 			},
 		},
 	}
-	SanitizeBankData(dirtyBank)
+	if err := SanitizeBankData(dirtyBank); err != nil {
+		t.Fatalf("SanitizeBankData failed: %v", err)
+	}
 	if dirtyBank.DisplayName != "SafeName" {
 		t.Errorf("SanitizeBankData failed for DisplayName: %q", dirtyBank.DisplayName)
 	}
@@ -104,13 +107,56 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 		t.Errorf("SanitizeText must not rewrite HTML content: %q", dirtyBank.Questions[0].Content)
 	}
 
-	// Rune-safe truncation: multi-byte content is never split mid-character.
+	// Over-limit content must surface as an error, not silent truncation:
+	// the field is left untouched so callers can reject the import visibly.
 	longBank := &BankData{
 		Questions: []QuestionItem{{ID: "2", Content: strings.Repeat("中", 10001), Answer: "A"}},
 	}
-	SanitizeBankData(longBank)
-	if got := longBank.Questions[0].Content; utf8.RuneCountInString(got) != 10000 {
-		t.Errorf("expected 10000 runes after truncation, got %d", utf8.RuneCountInString(got))
+	if err := SanitizeBankData(longBank); err == nil {
+		t.Error("expected error for over-limit content, got nil")
+	}
+	if got := longBank.Questions[0].Content; utf8.RuneCountInString(got) != 10001 {
+		t.Errorf("over-limit content must not be truncated, got %d runes", utf8.RuneCountInString(got))
+	}
+}
+
+// TestSanitizeBankDataQuestionLimit 锁定回归：题目数量超过 50000 上限必须
+// 返回可见错误，而不是静默丢弃溢出的题目。
+func TestSanitizeBankDataQuestionLimit(t *testing.T) {
+	overLimit := &BankData{Questions: make([]QuestionItem, 50001)}
+	if err := SanitizeBankData(overLimit); err == nil {
+		t.Error("expected error for question count over limit, got nil")
+	}
+	if len(overLimit.Questions) != 50001 {
+		t.Errorf("question count must not be truncated, got %d", len(overLimit.Questions))
+	}
+
+	// 恰好处于上限时必须通过（边界语义为 > 而非 >=）。
+	atLimit := &BankData{Questions: make([]QuestionItem, 50000)}
+	if err := SanitizeBankData(atLimit); err != nil {
+		t.Errorf("question count at limit must pass, got error: %v", err)
+	}
+}
+
+// TestTruncateRunesNegativeLimit 锁定回归：负数上限必须返回错误而不是在切片
+// 处 panic；合法上限仍按 rune 边界安全截断。
+func TestTruncateRunesNegativeLimit(t *testing.T) {
+	if _, err := TruncateRunes("abc", -1); err == nil {
+		t.Error("expected error for negative maxRunes, got nil")
+	}
+	got, err := TruncateRunes("中文abc", 3)
+	if err != nil {
+		t.Fatalf("TruncateRunes failed: %v", err)
+	}
+	if got != "中文a" {
+		t.Errorf("TruncateRunes = %q, want %q", got, "中文a")
+	}
+	got, err = TruncateRunes("ab", 5)
+	if err != nil {
+		t.Fatalf("TruncateRunes failed: %v", err)
+	}
+	if got != "ab" {
+		t.Errorf("TruncateRunes = %q, want %q", got, "ab")
 	}
 }
 

@@ -1,9 +1,11 @@
 package network
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	_ "embed"
+	"encoding/hex"
 	"net/http"
 	"sync"
 	"time"
@@ -53,11 +55,13 @@ type APIClient struct {
 	client *http.Client
 	// tokenMu guards token against concurrent reads/writes across goroutines
 	// (login runs on a background goroutine; requests read it from caller goroutines).
-	tokenMu    sync.RWMutex
-	token      string
-	cache      *lruCache
-	inFlight   map[string]*inFlightCall
-	inFlightMu sync.Mutex
+	tokenMu        sync.RWMutex
+	token          string
+	cache          *lruCache
+	inFlight       map[string]*inFlightCall
+	inFlightMu     sync.Mutex
+	refreshMu      sync.Mutex
+	refreshVersion int64
 }
 
 // NewAPIClient creates a new API client with explicit timeout, connection pool optimization, and safe transport.
@@ -98,10 +102,30 @@ func (c *APIClient) CloseIdleConnections() {
 }
 
 // SetToken sets the authentication token (thread-safe).
+// 令牌变化即账号身份变化（登录/登出/令牌轮换）：整体清空响应缓存，
+// 防止前一账号缓存的列表（/banks、/my-banks、/templates 等）在 TTL 内
+// 被新账号读到。缓存键中的身份分量（cacheIdentity）是第二道防线。
 func (c *APIClient) SetToken(token string) {
 	c.tokenMu.Lock()
+	changed := c.token != token
 	c.token = token
 	c.tokenMu.Unlock()
+	if changed && c.cache != nil {
+		c.cache.clear()
+	}
+}
+
+// cacheIdentity 从当前令牌派生缓存键用的短身份分量。缓存的列表是按账号
+// 归属的数据：若键中不含身份分量，账号 A 登出、账号 B 登录后，B 对相同
+// 端点的请求会命中 A 的缓存条目——甚至经 in-flight 去重挂到 A 仍在途的
+// 调用上、直接收到 A 的响应。键中只放令牌的 SHA-256 前缀，不出现原始令牌。
+func (c *APIClient) cacheIdentity() string {
+	tok := c.GetToken()
+	if tok == "" {
+		return "anon"
+	}
+	sum := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(sum[:8])
 }
 
 // GetToken returns the current token (thread-safe).

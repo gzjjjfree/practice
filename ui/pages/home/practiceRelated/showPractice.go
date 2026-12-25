@@ -295,6 +295,11 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		}
 		q := state.CurrentList[state.Index]
 
+		// 考试详情页判定（回看为只读会话）：返回类型/删除本题/删除记录/收藏均
+		// 不可用；storageRelated 亦按 ReviewOnly 门控跳过全部影子文件写入。
+		// 在顶部一次计算，底部操作按钮区复用。
+		isExamDetailPage := strings.Contains(state.Title, "考试详情")
+
 		// --- 顶部导航栏 ---
 		// 返回按钮
 		backBtn := customElements.NewButton(customElements.ButtonSpec{
@@ -375,10 +380,13 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			StrokeWidth: core.StrokeMedium,
 			TextSize:    core.FontSizeButton,
 			Bold:        false,
-			Disabled:    false,
-			Align:       fyne.TextAlignCenter, // 👈 居中对齐
-			Wrap:        fyne.TextWrapOff,     // 👈 不换行
-			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			// 考试详情回看为只读会话：禁用收藏切换——回看页收藏本就不落盘
+			// （ReviewOnly 门控），可点击却无效会误导用户，且内存 FavSet
+			// 变更会泄漏出回看会话。
+			Disabled:   isExamDetailPage,
+			Align:      fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:       fyne.TextWrapOff,     // 👈 不换行
+			Truncation: fyne.TextTruncateOff, // 👈 不换行（截断）
 			OnTapped: func() {
 				state.SetsMu.Lock()
 				state.FavSet[q.ID] = !state.FavSet[q.ID]
@@ -882,8 +890,7 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		statsRow := container.NewStack(statsBg, sizeBox, container.NewCenter(stateBox))
 
 		// --- 底部操作按钮 ---
-		// 判断是否为考试详情页面
-		isExamDetailPage := strings.Contains(state.Title, "考试详情")
+		// （isExamDetailPage 已在 refreshPracticeUI 顶部计算，此处复用）
 
 		returnTypeBtn := customElements.NewButton(customElements.ButtonSpec{
 			Text:        core.PracticeReturnTypeBtnText,

@@ -425,6 +425,7 @@ const (
 	AdminParseJSONErrMsg              = "解析数据失败"
 	AdminNameRequiredErr              = "请输入考试名称"
 	AdminDurationInvalidErr           = "请输入有效的考试时长"
+	AdminDurationOutOfRangeErr        = "考试时长应为 1 到 1440 之间的整数"
 	AdminTimeFormatErrorMsg           = "请输入有效的考试时间（分钟）"
 	AdminTimeFormatErrMsg             = "请输入考试时间（分钟）"
 	AdminTypeCountRequiredErr         = "请至少设置一种题型的数量"
@@ -502,7 +503,7 @@ const (
 	TemplateUpdateSuccessMsg           = "模板更新成功"
 	TemplateDeleteConfirmMsg           = "确定要删除考试模板 %s 吗？"
 	TemplateDeleteSuccessMsg           = "模板删除成功"
-	TemplateCancelExamConfirmMsg       = "确定要取消考试模板 %s 吗？取消后将影响 %d 个用户。"
+	TemplateCancelExamConfirmMsg       = "确定要取消考试模板 %s 吗？取消后该模板下的考试记录将被删除。"
 	TemplateCancelExamSuccessMsg       = "考试取消成功，影响 %d 个用户"
 	TemplateExportResultsTemplateLabel = "考试模板: %s"
 	TemplateExportFormatLabel          = "导出格式："
@@ -531,12 +532,22 @@ const (
 	AdminManageNoAdminPermissionMsg = "只有管理员可以查看管理员列表"
 	UserManageNoUsersMsg            = "暂无用户"
 	AdminManageNoAdminsMsg          = "暂无管理员"
+	UserManagePageNoVisibleMsg      = "当前页没有可显示的用户" // 当前页用户全部被过滤规则（superadmin/系统用户）排除时提示
 	UserManageDeleteConfirmMsg      = "确定要删除用户 %s 吗？"
 	UserManageEmptyFieldsMsg        = "用户名和密码不能为空"
 	UserManagePasswordLengthMsg     = "密码长度至少 6 位"
 	UserManageCreateSuccessMsg      = "用户 %s 创建成功"
 	UserManageUpdateSuccessMsg      = "用户更新成功"
 	UserManageDeleteConfirmTitle    = "确认删除"
+)
+
+// ==================== 列表分页相关常量 ====================
+// 用户管理/管理员管理列表共用（服务端分页：limit/offset，total 为服务器总条数）。
+const (
+	PaginationPageSize     = 20 // 列表分页每页条数
+	PaginationPrevBtnText  = "上一页"
+	PaginationNextBtnText  = "下一页"
+	PaginationInfoTemplate = "共 %d 条 · 第 %d/%d 页"
 )
 
 // ==================== 练习页面相关常量 ====================

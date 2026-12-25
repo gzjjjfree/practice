@@ -1,6 +1,8 @@
 package managementRelated
 
 import (
+	"math"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -106,12 +108,62 @@ func wireAnswer(qType string, answer string) string {
 
 // joinAnswersForWire 将本地题目的答案切片拼接为服务器线格式答案字符串。
 // 多选：逗号分隔选项键（"A,C"）；单选/判断：单个选项键；
-// 填空/问答：直接拼接文本（本地转换按字符拆分，拼接可还原原文）。
+// 填空/问答：完整文本为单个元素（与 core.ConvertBankQuestion 约定一致），
+// 直接拼接即还原原文。
 func joinAnswersForWire(qType string, answers []string) string {
 	if wireQuestionType(qType) == "multiple_choice" {
 		return strings.Join(answers, ",")
 	}
 	return strings.Join(answers, "")
+}
+
+// ==================== 考试参数严格解析 ====================
+
+// adminMaxDurationMin 考试时长上限（分钟），与 network/models.go 中
+// CreateExamTemplateReq/CreateAndPushReq 的 "duration_min > 0 且 <= 1440" 约定一致。
+const adminMaxDurationMin = 1440
+
+// parseExamCountStrict 解析题型数量输入：空白视为未填写（0），非空必须是
+// 十进制整数。"abc"、"1.0"、"1e3" 等一律返回 false，绝不静默当作 0。
+func parseExamCountStrict(text string) (int, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(text)
+	return n, err == nil
+}
+
+// parseExamScoreStrict 解析题型分值：空白视为未填写（默认 1.0）；非空必须是
+// 有限正数。NaN、±Inf、0、负数及解析失败（含 1e999 溢出）均返回 false。
+func parseExamScoreStrict(text string) (float64, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 1.0, true
+	}
+	v, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// parseExamDurationStrict 严格解析考试时长（分钟）：仅接受 1 到 1440 之间的
+// 十进制整数。输入前后空白可去除，但内部/尾部的非数字字符一律拒绝（不接受
+// fmt.Sscanf 那样的尾部垃圾），并限制在接口允许的最大值内。
+func parseExamDurationStrict(text string) (int, string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, core.AdminDurationInvalidErr
+	}
+	minutes, err := strconv.Atoi(text)
+	if err != nil {
+		return 0, core.AdminDurationInvalidErr
+	}
+	if minutes <= 0 || minutes > adminMaxDurationMin {
+		return 0, core.AdminDurationOutOfRangeErr
+	}
+	return minutes, ""
 }
 
 // throttleFunc 节流函数包装器，限制回调函数的执行频率。
@@ -147,21 +199,34 @@ func throttleFunc(fn func(), wait time.Duration) func() {
 // 多次触发，仅在窗口期结束后执行一次回调，保证最后一次勾选变更一定会
 // 触发刷新，而不会被窗口期内的抑制而丢失。适用于高频 UI 筛选场景。
 //
+// 线程约定：
+//   - 前沿调用在调用方 goroutine 同步执行 fn（调用方须处于 UI 线程，
+//     如 Fyne 控件事件回调）；
+//   - 尾调用由 time.AfterFunc 的定时器 goroutine 触发，fn 经 fyne.Do 派回
+//     Fyne 主线程执行，避免在后台 goroutine 直接操作控件（UI 更新必须回
+//     UI 线程）。
+//
 // 输入参数：
 //   - fn: func()，要包装执行的函数。
 //   - wait: time.Duration，节流等待时间。
 //
 // 返回值：
-//   - func()：包装后的节流函数（首次立即执行，窗口期结束后执行一次尾调用）。
-func throttleFuncWithTrailing(fn func(), wait time.Duration) func() {
+//   - func()：触发函数（首次立即执行，窗口期结束后执行一次尾调用）。
+//   - func()：取消挂起的尾调用。页面失效（重建/向导关闭）时必须调用，
+//     防止陈旧定时器回调刷新已脱离窗口的控件。若尾调用已被定时器回调
+//     提交执行（已通过锁内检查），cancel 无法撤回，但 fn 已经派发到 UI
+//     线程，执行本身是安全的。
+func throttleFuncWithTrailing(fn func(), wait time.Duration) (func(), func()) {
 	var lastCall time.Time
 	var mu sync.Mutex
 	var timer *time.Timer
-	return func() {
+	var cancelled bool
+	trigger := func() {
 		mu.Lock()
 		now := time.Now()
 		if now.Sub(lastCall) >= wait {
 			lastCall = now
+			cancelled = false
 			mu.Unlock()
 			fn()
 			return
@@ -169,21 +234,76 @@ func throttleFuncWithTrailing(fn func(), wait time.Duration) func() {
 		if timer != nil {
 			timer.Stop()
 		}
+		cancelled = false
 		timer = time.AfterFunc(wait-now.Sub(lastCall), func() {
 			mu.Lock()
+			if cancelled {
+				mu.Unlock()
+				return
+			}
 			lastCall = time.Now()
 			timer = nil
 			mu.Unlock()
-			fn()
+			dispatchThrottledUI(fn)
 		})
 		mu.Unlock()
 	}
+	cancel := func() {
+		mu.Lock()
+		cancelled = true
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+		mu.Unlock()
+	}
+	return trigger, cancel
+}
+
+// dispatchThrottledUI 将 fn 派回 Fyne 主线程执行，确保定时器回调触发的 UI
+// 更新不在后台 goroutine 直接操作控件。无 app 运行时的 headless/测试上下文
+// 直接调用 fn（与 core.dispatchUI 同约定）。
+func dispatchThrottledUI(fn func()) {
+	if fyne.CurrentApp() == nil {
+		fn()
+		return
+	}
+	fyne.Do(fn)
+}
+
+// currentSourceQuestions 返回当前题库来源（ws.sourceTab）的题目列表，统一规范化为 core.Question。
+//
+// 功能说明：
+// 题目选择页只渲染当前来源的题目，确认推送页也只发送当前来源的题目；但历史统计
+// （选题校验/题型配额/页面标题）曾把 localQuestions 与 serverQuestions 混合计数，
+// 导致"校验通过却实际少发一半题目"（如本地选 5 + 服务器选 5 凑够 10，实际只发 5）。
+// 所有统计与发送口径必须统一以本函数为准，保证"数出来的就是要发出去的"。
+//
+// 输入参数：
+//   - ws: *AdminExamCreateState，管理员考试创建状态对象。
+//
+// 返回值：
+//   - []core.Question：当前来源题目列表。sourceTab==1 时服务器题目经 serverQuestionToLocal
+//     转换（ID 字符串化、题型规范化为中文 UI 题型）；sourceTab==0 时原样返回本地题目。
+//     返回值只读，调用方不得修改。
+func currentSourceQuestions(ws *AdminExamCreateState) []core.Question {
+	if ws == nil {
+		return nil
+	}
+	if ws.sourceTab == 1 {
+		out := make([]core.Question, 0, len(ws.serverQuestions))
+		for _, sq := range ws.serverQuestions {
+			out = append(out, *serverQuestionToLocal(&sq))
+		}
+		return out
+	}
+	return ws.localQuestions
 }
 
 // checkIfQuestionsSelectedFull 检查是否已根据 ws.typeCounts 选择完所有必要题型的题目。
 //
 // 功能说明：
-// 检查用户是否已经根据考试参数中配置的每种题型所需数量（ws.typeCounts），从本地题库和服务器题库中选择了足够数量的题目。
+// 检查用户是否已经根据考试参数中配置的每种题型所需数量（ws.typeCounts），从当前题库来源中选择了足够数量的题目。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象，包含本地题目、服务器题目、已选题目ID集合以及各题型所需数量等信息。
@@ -194,7 +314,9 @@ func throttleFuncWithTrailing(fn func(), wait time.Duration) func() {
 // 核心业务逻辑：
 //  1. 若 ws.typeCounts 为空，说明未配置题型数量要求，直接返回 false。
 //  2. 遍历 ws.typeCounts 中的每种题型及其所需数量 required。
-//  3. 对于每种题型，分别统计本地题目（ws.localQuestions）和服务器题目（ws.serverQuestions）中已被选中（ws.selectedQIDs）的题目数量。
+//  3. 对于每种题型，仅统计当前来源题目列表（currentSourceQuestions）中已被选中（ws.selectedQIDs）的题目数量。
+//     严禁混合统计本地+服务器两个来源：确认推送页只发送当前来源（ws.sourceTab）的题目，
+//     混合计数会造成"校验通过却生成短考试"（本地选 5 + 服务器选 5 凑够 10，实际只发 5）。
 //  4. 若某题型的已选数量小于所需数量 required，则返回 false。
 //  5. 所有题型均满足数量要求时，返回 true。
 func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
@@ -216,21 +338,14 @@ func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 	if len(ws.typeCounts) == 0 {
 		return false
 	}
+	sourceQuestions := currentSourceQuestions(ws)
 	for qType, required := range ws.typeCounts {
 		if required <= 0 {
 			continue
 		}
 		count := 0
-		// 统计本地题目
-		for _, q := range ws.localQuestions {
+		for _, q := range sourceQuestions {
 			if q.Type == qType && ws.selectedQIDs[q.ID] {
-				count++
-			}
-		}
-		// 统计服务器题目
-		for _, q := range ws.serverQuestions {
-			qLocal := serverQuestionToLocal(&q)
-			if qLocal.Type == qType && ws.selectedQIDs[qLocal.ID] {
 				count++
 			}
 		}
@@ -241,26 +356,94 @@ func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 	return true
 }
 
-// countSelectedQuestions 统计已选题目的真实数量。
+// countSelectedSourceQuestions 统计当前题库来源中已选题目的真实数量。
 //
 // 功能说明：
-//
-//	selectedQIDs 可能保留为 false 的键（历史/并行代码路径），len() 会虚高，
-//	因此必须逐项统计值为 true 的题目。
+// 确认推送页的"题目数量"摘要必须与实际发送的题目数一致，因此只统计当前来源
+// （currentSourceQuestions）中值为 true 的选中项；selectedQIDs 中可能残留
+// 其他来源或已不存在的 ID（历史/并行代码路径），逐项过滤而非 len() 取整。
 //
 // 输入参数：
-//   - selected: 已选题目 ID 集合（map[string]bool）。
+//   - ws: *AdminExamCreateState，管理员考试创建状态对象。
 //
 // 返回值：
-//   - int：值为 true 的题目数量。
-func countSelectedQuestions(selected map[string]bool) int {
+//   - int：当前来源中已选题目的数量。
+func countSelectedSourceQuestions(ws *AdminExamCreateState) int {
+	if ws == nil {
+		return 0
+	}
 	count := 0
-	for _, ok := range selected {
-		if ok {
+	for _, q := range currentSourceQuestions(ws) {
+		if ws.selectedQIDs[q.ID] {
 			count++
 		}
 	}
 	return count
+}
+
+// trimSelectedQIDsToQuota 将当前题库来源中各题型的已选题目数量裁剪到 ws.typeCounts 配额以内。
+//
+// 功能说明：
+// 配额被调低后（如应用题型分布更小的模板），已选题目可能超出新配额：enforceTypeLimit
+// 只阻止"继续选"，确认页只校验 >=，发送逻辑发送全部选中题，最终生成超出模板配额的
+// 考试（H4）。本函数按 currentSourceQuestions 顺序，每种题型保留前 required 个已选题，
+// 其余取消选中并计数返回。typeCounts 未定义的题型不动，避免误删；其他来源的选中项
+// 不受影响（发送口径只含当前来源，见 checkIfQuestionsSelectedFull 的口径约定）。
+//
+// 输入参数：
+//   - ws: *AdminExamCreateState，管理员考试创建状态对象。
+//
+// 返回值：
+//   - int：因超出新配额而被取消选中的已选题目数量。
+func trimSelectedQIDsToQuota(ws *AdminExamCreateState) int {
+	if ws == nil || len(ws.typeCounts) == 0 {
+		return 0
+	}
+	trimmed := 0
+	kept := make(map[string]int)
+	for _, q := range currentSourceQuestions(ws) {
+		if !ws.selectedQIDs[q.ID] {
+			continue
+		}
+		required, ok := ws.typeCounts[q.Type]
+		if !ok {
+			continue // 题型配额未定义：不动
+		}
+		if kept[q.Type] < required {
+			kept[q.Type]++
+			continue
+		}
+		delete(ws.selectedQIDs, q.ID)
+		trimmed++
+	}
+	return trimmed
+}
+
+// resetSourceSelection 在题库来源切换（换库/换源）后整体重置选择、配额与确认状态。
+//
+// 功能说明：
+// 来源页确认新题库后，旧状态必须整体清除，否则：
+//  1. selectedQIDs 以题目 ID 为键，而 disambiguateLocalQuestionIDs/disambiguateServerQuestionIDs
+//     对首次出现的 ID 保留原值，旧选择可能"预选"新库中的同 ID 题目；
+//  2. typeCounts/examParamsConfirmed 是针对旧题库配置的，沿用会让选题页/用户页/确认页
+//     带着陈旧配额与确认状态继续通过校验；
+//  3. typeEntries/typeScoreEntries 一并清除：checkIfQuestionsSelectedFull 有从 typeEntries
+//     回填 typeCounts 的兜底逻辑，陈旧输入文本会在参数页重建前复活旧配额。
+//
+// 调用方须在重置后重建向导后续页面（updateSourceSelection），避免旧页面卡片
+// 继续持有旧 selectedQIDs map 的引用（写入已脱离状态的映射）。
+//
+// 输入参数：
+//   - ws: *AdminExamCreateState，管理员考试创建状态对象。
+func resetSourceSelection(ws *AdminExamCreateState) {
+	if ws == nil {
+		return
+	}
+	ws.selectedQIDs = make(map[string]bool)
+	ws.typeCounts = nil
+	ws.typeEntries = nil
+	ws.typeScoreEntries = nil
+	ws.examParamsConfirmed = false
 }
 
 // ==================== 管理员推送考试页面 ====================
@@ -347,6 +530,9 @@ type AdminExamCreateState struct {
 	templateRefreshFunc    func()                       // 模板列表刷新函数
 	userPageRefreshFunc    func()                       // 目标用户页刷新函数
 	confirmPageRefreshFunc func()                       // 确认推送页刷新函数
+	// qListRefreshCancel 取消题目选择页挂起的尾调用刷新（由 buildQuestionSelectPage
+	// 设置）。页面重建或向导关闭时调用，防止陈旧定时器回调刷新已脱离窗口的控件。
+	qListRefreshCancel func()
 }
 
 // ShowAdminExamCreate 打开管理员考试创建向导。
@@ -359,15 +545,16 @@ type AdminExamCreateState struct {
 //   - state: *core.AppState，全局应用状态对象，用于管理用户数据、题库数据及API交互等。
 //   - backToHome: func()，返回主页的回调函数，点击返回按钮时触发。
 func ShowAdminExamCreate(w fyne.Window, state *core.AppState, backToHome func()) {
+	typeOrder := []string{"单选题", "多选题", "判断题", "填空题", "问答题"}
 	ws := &AdminExamCreateState{
 		sourceTab:           0,
 		selectedQIDs:        make(map[string]bool),
 		selectedUsers:       make(map[int]bool),
 		typeScores:          make(map[string]float64),
 		typeScoreEntries:    make(map[string]*widget.Entry),
-		questionFilterTypes: make(map[string]bool),
+		questionFilterTypes: newQuestionFilterMap(typeOrder), // 默认全部题型可见（H3）
 	}
-	for _, t := range []string{"单选题", "多选题", "判断题", "填空题", "问答题"} {
+	for _, t := range typeOrder {
 		ws.typeScores[t] = 1.0
 	}
 
@@ -424,6 +611,11 @@ func ShowAdminExamCreate(w fyne.Window, state *core.AppState, backToHome func())
 		Wrap:        fyne.TextWrapOff,     // 👈 不换行
 		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
 		OnTapped: func() {
+			// 向导关闭时取消题目选择页挂起的尾调用刷新，
+			// 防止返回主页后定时器回调触碰已脱离窗口的控件。
+			if ws.qListRefreshCancel != nil {
+				ws.qListRefreshCancel()
+			}
 			backToHome()
 		},
 	})

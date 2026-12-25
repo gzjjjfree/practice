@@ -65,6 +65,9 @@ func buildGroupedSection(qType string, questions []core.Question, selected map[s
 //
 // 功能说明：
 // 检查指定题目的题型选择数量是否已达到模板配置的上限要求。若已达到上限且题目未被选中，则阻止继续选择。
+// 计数仅针对当前题库来源（currentSourceQuestions），与确认推送页的发送口径一致：
+// 其他来源的选中项不计入配额——否则换库/换源前的残留选择会误判"配额已满"而阻止
+// 选题，或混合计数造成校验虚高（见 checkIfQuestionsSelectedFull 的口径约定）。
 //
 // 输入参数：
 //   - q: *core.Question，题目对象。
@@ -84,14 +87,8 @@ func enforceTypeLimit(q *core.Question, selectedMap map[string]bool, ws *AdminEx
 	}
 
 	currentCount := 0
-	for _, lq := range ws.localQuestions {
-		if lq.Type == q.Type && selectedMap[lq.ID] {
-			currentCount++
-		}
-	}
-	for _, sq := range ws.serverQuestions {
-		sqID := formatQuestionID(sq.ID)
-		if uiQuestionType(sq.Type) == q.Type && selectedMap[sqID] {
+	for _, src := range currentSourceQuestions(ws) {
+		if src.Type == q.Type && selectedMap[src.ID] {
 			currentCount++
 		}
 	}
@@ -272,12 +269,83 @@ func formatQuestionID(id interface{}) string {
 	}
 }
 
+// uniqueQuestionIDs 对题目 ID 列表做唯一化：重复 ID 追加确定性后缀（#2、#3…）
+// 直至唯一，首次出现保留原值；若某后缀本身已被原始 ID 占用，则继续递增直到
+// 找到未占用的后缀。用于多题库组卷时，避免不同题库的相同位置性编号（如两个
+// 本地题库都有 "1"）在考试快照内碰撞。快照 ID 是考试答案（ExamAnswers）、
+// 服务器草稿（save-answers）与批改（submit）的键，碰撞会导致答案串题、草稿
+// 被全量覆盖污染。返回的新切片与入参等长、顺序一一对应。
+func uniqueQuestionIDs(ids []string) []string {
+	out := make([]string, len(ids))
+	used := make(map[string]bool, len(ids)*2)
+	for _, id := range ids {
+		used[id] = true
+	}
+	seen := make(map[string]int, len(ids))
+	for i, id := range ids {
+		seen[id]++
+		if seen[id] == 1 {
+			out[i] = id
+			continue
+		}
+		for n := 2; ; n++ {
+			candidate := fmt.Sprintf("%s#%d", id, n)
+			if !used[candidate] {
+				out[i] = candidate
+				used[candidate] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// disambiguateLocalQuestionIDs 就地唯一化本地题目 ID（多本地题库组卷时位置性
+// 编号会跨题库碰撞）。仅改写发生变化的项，未重复的题目保持原 ID 不变。
+func disambiguateLocalQuestionIDs(questions []core.Question) {
+	if len(questions) == 0 {
+		return
+	}
+	ids := make([]string, len(questions))
+	for i := range questions {
+		ids[i] = questions[i].ID
+	}
+	unique := uniqueQuestionIDs(ids)
+	for i := range questions {
+		if unique[i] != ids[i] {
+			questions[i].ID = unique[i]
+		}
+	}
+}
+
+// disambiguateServerQuestionIDs 就地唯一化服务器题目 ID（多服务器题库组卷时
+// ID 可能跨题库碰撞）。ServerQuestion.ID 为 interface{}（int/string 均可），
+// 统一经 formatQuestionID 字符串化比对；仅写回发生变化的项（重复 ID 被改写为
+// 带后缀的字符串），未重复的题目保持原 ID 及其原始类型不变。
+func disambiguateServerQuestionIDs(questions []network.ServerQuestion) {
+	if len(questions) == 0 {
+		return
+	}
+	ids := make([]string, len(questions))
+	for i := range questions {
+		ids[i] = formatQuestionID(questions[i].ID)
+	}
+	unique := uniqueQuestionIDs(ids)
+	for i := range questions {
+		if unique[i] != ids[i] {
+			questions[i].ID = unique[i]
+		}
+	}
+}
+
 // serverQuestionToLocal 将服务器题库题目转换为本地题目结构体。
 //
 // 功能说明：
 // 将服务器题库的题目数据（network.ServerQuestion）转换为本地题目结构体（core.Question），以便在UI中统一处理。
 // 规范 3.3.5：服务器题型为线格式（英文），此处规范化为中文 UI 题型（幂等，兼容历史中文数据）；
-// 多选题答案按线格式（逗号分隔选项键，如 "A,C"）切分，兼容 "A、C"、"AC" 等历史格式。
+// 答案表示与 core.ConvertBankQuestion 同一约定：选择/判断按选项标签切分归一化
+// （兼容 "A、C"、"AC"、"Ａ，Ｃ" 等历史格式）；填空/问答为自由文本，完整保留为
+// 单个文本元素，禁止逐字符拆分（否则 "北京、上海" 会被损坏成单字列表）。
 //
 // 输入参数：
 //   - q: *network.ServerQuestion，服务器题库题目对象。
@@ -290,12 +358,15 @@ func serverQuestionToLocal(q *network.ServerQuestion) *core.Question {
 		opts = append(opts, core.Option{Label: label, Text: text})
 	}
 	var answers []string
-	if wireQuestionType(q.Type) == "multiple_choice" {
-		answers = splitAnswerParts(q.Answer)
-	} else {
-		for _, ch := range q.Answer {
-			answers = append(answers, string(ch))
+	switch wireQuestionType(q.Type) {
+	case "fill_blank", "essay":
+		// 自由文本答案：完整保留，不拆分。
+		if q.Answer != "" {
+			answers = []string{q.Answer}
 		}
+	default:
+		// 单选/多选/判断：答案是选项标签，切分并归一化。
+		answers = splitAnswerParts(q.Answer)
 	}
 
 	return &core.Question{
@@ -311,7 +382,11 @@ func serverQuestionToLocal(q *network.ServerQuestion) *core.Question {
 // convertBankDataToQuestions 将本地题库数据转换为本地题目结构体列表。
 //
 // 功能说明：
-// 将本地题库数据（parser.BankData）中的题目信息转换为本地题目结构体（core.Question）列表，以便在UI中统一处理。
+// 将本地题库数据（parser.BankData）中的题目信息转换为本地题目结构体（core.Question）列表，
+// 以便在考试向导中统一处理。选项/答案归一化统一委托 core.ConvertBankQuestion
+// （与练习路径 SyncQuestionsToState 同一权威实现），禁止在此重复实现转换逻辑：
+// 旧实现逐 rune 拆分答案，会把填空/问答自由文本（如 "北京、上海"）损坏成单字列表
+// 并写入考试快照。
 //
 // 输入参数：
 //   - bankData: *parser.BankData，本地题库数据对象。
@@ -319,35 +394,9 @@ func serverQuestionToLocal(q *network.ServerQuestion) *core.Question {
 // 返回值：
 //   - []core.Question：转换后的本地题目列表。
 func convertBankDataToQuestions(bankData *parser.BankData) []core.Question {
-	var questions []core.Question
+	questions := make([]core.Question, 0, len(bankData.Questions))
 	for _, q := range bankData.Questions {
-		var opts []core.Option
-		for label, text := range q.Options {
-			opts = append(opts, core.Option{Label: label, Text: text})
-		}
-
-		var answers []string
-		if q.Answer != "" {
-			cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(q.Answer)
-			for _, ch := range cleanAns {
-				norm := core.NormalizeAnswerLabel(string(ch))
-				if norm != "" {
-					answers = append(answers, norm)
-				}
-			}
-			if len(answers) == 0 {
-				answers = append(answers, core.NormalizeAnswerLabel(q.Answer))
-			}
-		}
-
-		questions = append(questions, core.Question{
-			ID:         q.ID,
-			Type:       q.Type,
-			Content:    q.Content,
-			Options:    opts,
-			Answers:    answers,
-			Difficulty: q.Difficulty,
-		})
+		questions = append(questions, core.ConvertBankQuestion(q, bankData.DisplayName))
 	}
 	return questions
 }
@@ -454,6 +503,11 @@ func buildTemplateListPage(ws *AdminExamCreateState, w fyne.Window, state *core.
 			var objects []fyne.CanvasObject
 			for _, tmpl := range templates {
 				tmplCard := buildTemplateCardForPushExam(&tmpl, state, func() {
+					// 取消考试（规范 3.4.6：物理删除模板下全部考试记录），成功后刷新模板列表。
+					showCancelExamConfirmForTemplate(w, state, &tmpl, func() {
+						refreshTemplateList()
+					})
+				}, func() {
 					showDeleteTemplateConfirmForPushExam(w, state, &tmpl, func() {
 						refreshTemplateList()
 					})

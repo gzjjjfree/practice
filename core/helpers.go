@@ -22,11 +22,14 @@ import (
 
 // Question 表示一道题目，包含题干、选项、答案、难度信息及所属题库名称。
 type Question struct {
-	ID         string
-	Type       string // "单选题", "多选题", "判断题", "填空题", "问答题"
-	Content    string
-	Options    []Option
-	Answers    []string // 正确答案的 Label，例如 ["A", "C"]
+	ID      string
+	Type    string // "单选题", "多选题", "判断题", "填空题", "问答题"
+	Content string
+	Options []Option
+	// Answers 的表示按题型区分（权威约定见 ConvertBankQuestion）：
+	// 选择/判断题为选项 Label，例如 ["A", "C"]；填空/问答题为单个完整
+	// 自由文本元素（parser 以 "、" 连接多空答案），禁止逐 rune 拆分。
+	Answers    []string
 	Difficulty string
 	Score      float64
 	BankName   string // 所属题库名称
@@ -118,6 +121,13 @@ type PracticeState struct {
 	CurrentList []Question // 当前筛选视图的题目列表（与 Questions 独立切片，禁止别名赋值）
 	Index       int        // 导航索引（ModeMu 保护，禁止直接触碰；走 Move/SetPracticeIndex、ReplaceCurrentList/SetPracticeSession，已持锁时用 *Locked 变体）
 	Title       string     // 当前的练习模式名称 (如："顺序练习-全部题目", "错题练习-单选题")
+
+	// ReviewOnly 标记考试详情回看（只读）会话：为 true 时 storageRelated 跳过全部
+	// 本地影子文件写入（答题记录/错题集/收藏集/删除记录），回看交互只影响内存展示
+	// 状态——考试答案以服务端为准，不得回写本地题库影子文件。ModeMu 保护（mode 身份
+	// 字段）；由 SetReviewOnly 显式开启，SetPracticeSession / ResetPracticeSession /
+	// Logout 建立持久会话或拆除会话时自动清除。
+	ReviewOnly bool
 
 	UserAnswers map[string][]string // 本次会话的临时作答选择
 	Submitted   map[string]bool     // 已提交标记
@@ -341,6 +351,29 @@ func SetShowCustomConfirm(fn func(title, message string, callback func(bool), pa
 	showCustomConfirm = fn
 }
 
+// pendingSaveFlushHook 由 storageRelated 在 init 中接线（SetPendingSaveFlushHook），
+// 指向其防抖保存冲刷函数 FlushPendingSaves。会话拆除点（Logout / ResetPracticeSession）
+// 在清空/重置状态前必须调用它：否则待执行的防抖保存任务会在状态清空后触发，把空的
+// ModeRecords/WrongSet 写回当前题库的影子文件，覆盖已落盘的答题进度。
+// core 不能导入 storageRelated（循环依赖），故经此钩子解耦。
+// nil 安全：未接线时（如 core 独立测试）拆除流程跳过冲刷。
+var pendingSaveFlushHook func()
+
+// SetPendingSaveFlushHook 注册会话拆除前需执行的冲刷函数。由 storageRelated 的
+// init 调用；传 nil 可禁用钩子。
+func SetPendingSaveFlushHook(fn func()) {
+	pendingSaveFlushHook = fn
+}
+
+// flushPendingSavesBeforeTeardown 在会话拆除（清空状态）前冲刷待执行的防抖保存。
+// 必须在获取任何状态锁之前调用：冲刷会同步等待后台保存回调完成，而回调只写调度时
+// 捕获的不可变快照、不触碰状态锁，因此与拆除流程无死锁风险。
+func flushPendingSavesBeforeTeardown() {
+	if pendingSaveFlushHook != nil {
+		pendingSaveFlushHook()
+	}
+}
+
 // hexColor 将十六进制颜色字符串（如 "#RRGGBB"）转换为 fyne.color.Color。
 func HexColor(hex string) color.Color {
 	hex = strings.TrimPrefix(hex, "#")
@@ -542,8 +575,17 @@ func (state *AppState) Login(username, password string, callback func(success bo
 
 // Logout performs user logout.
 func (state *AppState) Logout(callback func(success bool, msg string)) {
+	// 先冲刷待执行的防抖保存再清空状态：否则迟到的保存任务会把清空后的空
+	// ModeRecords/WrongSet 写回当前题库影子文件，覆盖已落盘的答题进度。
+	// 必须在获取任何状态锁之前调用（冲刷等待的后台回调只写不可变快照，无死锁风险）。
+	flushPendingSavesBeforeTeardown()
+
 	// Clear local state and release references
 	state.Token = ""
+	// 同步重置 API 客户端令牌：否则客户端仍持有旧账号令牌，迟到的后台请求
+	// 会继续以旧账号身份鉴权；SetToken 的身份变化同时清空响应缓存，防止新
+	// 账号在 TTL 内读到旧账号缓存的列表（/my-banks 等）。
+	state.APIClient.SetToken("")
 	state.Username = ""
 	state.Role = ""
 	state.IsLoggedIn = false
@@ -561,6 +603,8 @@ func (state *AppState) Logout(callback func(success bool, msg string)) {
 	state.ModeMu.Lock()
 	state.Questions = nil
 	state.CurrentList = nil
+	// 清除回看模式：登出后是全新会话，防止回看标记泄漏进下次登录后的持久会话。
+	state.ReviewOnly = false
 	state.PracticeRecordsMu.Lock()
 	state.ModeRecords = make(map[string]map[string]string)
 	state.PracticeRecords = make(map[string]string)
@@ -1104,8 +1148,17 @@ func (state *AppState) GetExamResult(sessionID string, callback func(success boo
 }
 
 // ConvertBankQuestion converts one parsed parser.QuestionItem into the in-memory
-// core.Question used by practice/exam UI flows. Shared by state sync (SyncQuestionsToState)
-// and search collection so option/answer normalization stays defined in exactly one place.
+// core.Question used by practice/exam UI flows. Shared by state sync (SyncQuestionsToState),
+// search collection and the exam wizard (convertBankDataToQuestions) so option/answer
+// normalization stays defined in exactly one place.
+//
+// 答案表示按题型分支（唯一权威约定）：
+//   - 填空/问答：答案是自由文本（parser 把完整答案同时写入 Answer 与 Options["A"]，
+//     多个填空以"、"连接）。必须整体保留为单个完整文本元素——逐 rune 拆分会把
+//     "北京、上海" 损坏成 ["北","京","上","海"]，NormalizeAnswerLabel 还会强制
+//     大写英文答案。下游展示/导出/线格式均以 "、" 或 "" 拼接 Answers 还原原文，
+//     单元素完整文本与之兼容。
+//   - 选择/判断题：答案是选项标签（A–L），去分隔符后逐字符归一化（全角/小写→大写）。
 func ConvertBankQuestion(srcQ parser.QuestionItem, bankName string) Question {
 	var convertedOpts []Option
 	for _, k := range OptionLabels {
@@ -1114,15 +1167,23 @@ func ConvertBankQuestion(srcQ parser.QuestionItem, bankName string) Question {
 		}
 	}
 	var answers []string
-	cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(srcQ.Answer)
-	for _, char := range cleanAns {
-		norm := NormalizeAnswerLabel(string(char))
-		if norm != "" {
-			answers = append(answers, norm)
+	switch srcQ.Type {
+	case QTypeFillIn, QTypeEssay:
+		// 自由文本答案：完整保留，不拆分、不归一化大小写。
+		if srcQ.Answer != "" {
+			answers = []string{srcQ.Answer}
 		}
-	}
-	if len(answers) == 0 && srcQ.Answer != "" {
-		answers = append(answers, NormalizeAnswerLabel(srcQ.Answer))
+	default:
+		cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(srcQ.Answer)
+		for _, char := range cleanAns {
+			norm := NormalizeAnswerLabel(string(char))
+			if norm != "" {
+				answers = append(answers, norm)
+			}
+		}
+		if len(answers) == 0 && srcQ.Answer != "" {
+			answers = append(answers, NormalizeAnswerLabel(srcQ.Answer))
+		}
 	}
 	return Question{
 		ID:         srcQ.ID,
@@ -1132,6 +1193,37 @@ func ConvertBankQuestion(srcQ parser.QuestionItem, bankName string) Question {
 		Answers:    answers,
 		Difficulty: srcQ.Difficulty,
 		BankName:   bankName,
+	}
+}
+
+// AnswerTextForExport 渲染导出/落盘用的答案字符串（与 ConvertBankQuestion 互逆）：
+// 填空/问答以 "、" 连接（与 parser 多填空连接符一致，单元素完整文本原样输出）；
+// 选择/判断题直接拼接选项标签。export 包（JSON/Excel）与 correct.go SyncStateToDisk
+// 统一引用本函数，避免各处拼接规则漂移。
+func AnswerTextForExport(q Question) string {
+	if q.Type == QTypeFillIn || q.Type == QTypeEssay {
+		return strings.Join(q.Answers, "、")
+	}
+	return strings.Join(q.Answers, "")
+}
+
+// QuestionToBankItem 将一道内存 core.Question 转回 parser.QuestionItem
+// （导出/落盘表示），是 ConvertBankQuestion 的逆向转换：选项切片还原为
+// OptionMap，答案经 AnswerTextForExport 拼接。export.ExportToJSON 与
+// correct.go SyncStateToDisk 共用，保证"转换→编辑→导出→重导入"往返一致。
+func QuestionToBankItem(q Question, rawIndex int) parser.QuestionItem {
+	optMap := make(parser.OptionMap, len(q.Options))
+	for _, opt := range q.Options {
+		optMap[opt.Label] = opt.Text
+	}
+	return parser.QuestionItem{
+		ID:         q.ID,
+		Type:       q.Type,
+		Content:    q.Content,
+		Answer:     AnswerTextForExport(q),
+		Options:    optMap,
+		RawIndex:   rawIndex,
+		Difficulty: q.Difficulty,
 	}
 }
 
@@ -1175,12 +1267,14 @@ func (p *PracticeState) MovePracticeIndex(delta int) bool {
 }
 
 // SetPracticeIndex 在 ModeMu 保护下将导航索引跳转到指定题目（题目导航弹窗用）。
+// 越界值按 CurrentList 长度收敛到有效区间（与 SetPracticeIndexLocked 一致，
+// 空列表归 0），避免调用方传入越界索引后 CurrentList[Index] 访问恐慌。
 // 调用方应在锁外执行落盘与 UI 刷新。
 // 纯 PracticeState 组内方法（经嵌入提升仍可以 state.SetPracticeIndex(idx) 调用）。
 func (p *PracticeState) SetPracticeIndex(idx int) {
 	p.ModeMu.Lock()
 	defer p.ModeMu.Unlock()
-	p.Index = idx
+	p.SetPracticeIndexLocked(idx)
 }
 
 // CanMovePracticeIndex 在 ModeMu 保护下检查按 delta 移动是否会成功，
@@ -1230,11 +1324,31 @@ func (p *PracticeState) ReplaceCurrentList(newList []Question) {
 
 // SetPracticeSession 原子设置当前练习模式标题与索引（均在 ModeMu 内）。
 // 用于开始/恢复考试等会话初始化；避免先赋 Index 再赋 Title 产生不一致窗口。
+// 建立持久（落盘）会话的同时清除 ReviewOnly：考试详情回看模式只能在本调用
+// 之后经 SetReviewOnly(true) 显式开启，防止回看标记泄漏进后续持久会话。
 func (p *PracticeState) SetPracticeSession(title string, index int) {
 	p.ModeMu.Lock()
 	defer p.ModeMu.Unlock()
 	p.Title = title
 	p.Index = index
+	p.ReviewOnly = false
+}
+
+// SetReviewOnly 开启/关闭考试详情回看（只读）模式。回看模式为 true 时，
+// storageRelated 跳过全部本地影子文件写入（答题记录/错题集/收藏集/删除记录），
+// 回看交互（切题/点选答案/收藏）只影响内存展示状态——考试答案以服务端为准，
+// 不得回写本地题库影子文件。ModeMu 保护（mode 身份字段）。
+func (p *PracticeState) SetReviewOnly(on bool) {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+	p.ReviewOnly = on
+}
+
+// IsReviewOnly 返回当前会话是否处于考试详情回看（只读）模式。ModeMu 保护。
+func (p *PracticeState) IsReviewOnly() bool {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+	return p.ReviewOnly
 }
 
 // GetPracticeIndexLocked 返回当前 Index；调用方必须已持有 ModeMu。
@@ -1264,7 +1378,7 @@ func (p *PracticeState) SetPracticeIndexLocked(idx int) {
 // "{名称}_答题记录.json"，造成数据污染。
 //
 // 重置范围（均为会话/题库级状态，不含登录、服务器题库、考试会话等全局字段）：
-// Questions、CurrentList、Index、Title、UserAnswers、Submitted、
+// Questions、CurrentList、Index、Title、ReviewOnly、UserAnswers、Submitted、
 // WrongSet、FavSet、ModeRecords、PracticeRecords、ModeIndices。
 // PracticeRecords 重置为独立空表；进入练习模式时 showTypeSelection 会重新将其
 // 指向 ModeRecords[Title]，因此不存在"答题记录不落盘"的悬空引用问题。
@@ -1272,6 +1386,11 @@ func (p *PracticeState) SetPracticeIndexLocked(idx int) {
 // 锁序约定与全项目一致：先 ModeMu 后 PracticeRecordsMu；SetsMu 独立加锁，
 // 不与 ModeMu 嵌套（参见 Logout / showTypeSelection）。
 func (state *AppState) ResetPracticeSession() {
+	// 先冲刷待执行的防抖保存再重置会话：切换题库时，旧题库的迟到保存任务捕获的
+	// 是旧题库快照与旧题库标识，冲刷确保它先落到旧题库影子文件，再重置/切换状态。
+	// 必须在获取任何状态锁之前调用（冲刷等待的后台回调只写不可变快照，无死锁风险）。
+	flushPendingSavesBeforeTeardown()
+
 	state.UserAnswers = make(map[string][]string)
 	state.Submitted = make(map[string]bool)
 
@@ -1282,6 +1401,9 @@ func (state *AppState) ResetPracticeSession() {
 	state.CurrentList = nil
 	state.Title = ""
 	state.Index = 0
+	// 清除回看模式：重置后是全新持久会话，影子文件写入必须恢复，
+	// 否则后续保存被静默跳过造成进度丢失。
+	state.ReviewOnly = false
 	state.ModeRecords = make(map[string]map[string]string)
 	state.ModeIndices = make(map[string]int)
 	state.PracticeRecordsMu.Lock()
@@ -1296,8 +1418,14 @@ func (state *AppState) ResetPracticeSession() {
 }
 
 // CalculateCurrentModeStats counts correct/wrong answers from PracticeRecords for the current mode.
+// 锁序与全项目一致：先 ModeMu 后 PracticeRecordsMu。CurrentList 的遍历受 ModeMu
+// 保护（与 ReplaceCurrentList/题目编辑替换并发），PracticeRecords 的读取受
+// PracticeRecordsMu 保护（与 HandleUserSelectOption 答题写入并发）——只持
+// PracticeRecordsMu 会与导航/替换路径产生数据竞争。
 // 纯 PracticeState 组内方法（经嵌入提升仍可以 state.CalculateCurrentModeStats() 调用）。
 func (p *PracticeState) CalculateCurrentModeStats() (correctCount int, wrongCount int) {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
 	p.PracticeRecordsMu.Lock()
 	defer p.PracticeRecordsMu.Unlock()
 

@@ -5,9 +5,24 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sync/atomic"
 
 	"github.com/gzjjjfree/practice/parser"
 )
+
+// decodePaginatedData 将分页响应的 data 载荷直接解码为目标类型。
+// PaginatedResp.Data 以 json.RawMessage 原样保留字节，此处一次 Unmarshal
+// 直达目标类型，避免旧实现先解码为 interface{} 再 Marshal/Unmarshal 的
+// 双重编码与额外分配。data 缺失或为空时视为空列表（与旧行为一致）。
+func decodePaginatedData(action string, raw json.RawMessage, target interface{}) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return newParseError(action, err)
+	}
+	return nil
+}
 
 // Login performs user login.
 func (c *APIClient) Login(username, password string) (*LoginData, error) {
@@ -247,11 +262,8 @@ func (c *APIClient) SubmitMyExam(examSessionID string, answers map[string]string
 
 // ==================== 刷新 Token ====================
 
-// RefreshToken refreshes the access token using refresh token.
-// 规范 3.1.2：刷新接口轮换签发新的 Access Token 与 Refresh Token（旧 refresh 立即作废），
-// 因此这里在更新内存令牌的同时持久化轮换后的 refresh_token——否则下一次 401 自动刷新
-// 会携带已作废的旧令牌而失败，用户被迫重新登录。
-func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
+// refreshTokenLocked refreshes the access token using refresh token while holding refreshMu.
+func (c *APIClient) refreshTokenLocked(refreshToken string) (*RefreshData, error) {
 	req := RefreshReq{
 		RefreshToken: refreshToken,
 	}
@@ -266,6 +278,7 @@ func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
 	}
 
 	c.SetToken(resp.Data.Token)
+	atomic.AddInt64(&c.refreshVersion, 1)
 	if resp.Data.RefreshToken != "" {
 		if storage := NewTokenStorage(); storage != nil {
 			// 持久化失败不阻断刷新（内存令牌已更新）；下次刷新仍可用旧文件值重试。
@@ -273,6 +286,16 @@ func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
 		}
 	}
 	return &resp.Data, nil
+}
+
+// RefreshToken refreshes the access token using refresh token.
+// 规范 3.1.2：刷新接口轮换签发新的 Access Token 与 Refresh Token（旧 refresh 立即作废）,
+// 因此这里在更新内存令牌的同时持久化轮换后的 refresh_token——否则下一次 401 自动刷新
+// 会携带已作废的旧令牌而失败，用户被迫重新登录。
+func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	return c.refreshTokenLocked(refreshToken)
 }
 
 // ==================== 用户管理 ====================
@@ -283,9 +306,6 @@ func (c *APIClient) FetchUsers(limit, offset int) ([]UserItem, int, error) {
 	if limit == 0 {
 		limit = 50
 	}
-	if offset == 0 {
-		offset = 0
-	}
 
 	endpoint := fmt.Sprintf("/users?limit=%d&offset=%d", limit, offset)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
@@ -295,14 +315,9 @@ func (c *APIClient) FetchUsers(limit, offset int) ([]UserItem, int, error) {
 		return nil, 0, newServerCodeError("/users", resp.Code, resp.Msg)
 	}
 
-	// Parse the data as []UserItem
-	dataBytes, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, 0, newParseError("/users", err)
-	}
 	var users []UserItem
-	if err := json.Unmarshal(dataBytes, &users); err != nil {
-		return nil, 0, newParseError("/users", err)
+	if err := decodePaginatedData("/users", resp.Data, &users); err != nil {
+		return nil, 0, err
 	}
 
 	return users, resp.Total, nil
@@ -319,9 +334,6 @@ func (c *APIClient) FetchAdmins(limit, offset int) ([]UserItem, int, error) {
 	if limit == 0 {
 		limit = 50
 	}
-	if offset == 0 {
-		offset = 0
-	}
 
 	endpoint := fmt.Sprintf("/admins?limit=%d&offset=%d", limit, offset)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
@@ -331,13 +343,9 @@ func (c *APIClient) FetchAdmins(limit, offset int) ([]UserItem, int, error) {
 		return nil, 0, newServerCodeError("/admins", resp.Code, resp.Msg)
 	}
 
-	dataBytes, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, 0, newParseError("/admins", err)
-	}
 	var admins []UserItem
-	if err := json.Unmarshal(dataBytes, &admins); err != nil {
-		return nil, 0, newParseError("/admins", err)
+	if err := decodePaginatedData("/admins", resp.Data, &admins); err != nil {
+		return nil, 0, err
 	}
 
 	return admins, resp.Total, nil
@@ -398,9 +406,6 @@ func (c *APIClient) FetchBanksList(bankName, category string, limit, offset int)
 	if limit == 0 {
 		limit = 50
 	}
-	if offset == 0 {
-		offset = 0
-	}
 
 	query := fmt.Sprintf("?limit=%d&offset=%d", limit, offset)
 	if bankName != "" {
@@ -418,13 +423,9 @@ func (c *APIClient) FetchBanksList(bankName, category string, limit, offset int)
 		return nil, 0, newServerCodeError("/banks", resp.Code, resp.Msg)
 	}
 
-	dataBytes, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, 0, newParseError("/banks", err)
-	}
 	var banks []BankItem
-	if err := json.Unmarshal(dataBytes, &banks); err != nil {
-		return nil, 0, newParseError("/banks", err)
+	if err := decodePaginatedData("/banks", resp.Data, &banks); err != nil {
+		return nil, 0, err
 	}
 
 	return banks, resp.Total, nil
@@ -472,9 +473,6 @@ func (c *APIClient) FetchTemplates(limit, offset int) ([]TemplateItem, int, erro
 	if limit == 0 {
 		limit = 50
 	}
-	if offset == 0 {
-		offset = 0
-	}
 
 	endpoint := fmt.Sprintf("/templates?limit=%d&offset=%d", limit, offset)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
@@ -485,13 +483,9 @@ func (c *APIClient) FetchTemplates(limit, offset int) ([]TemplateItem, int, erro
 		return nil, 0, newServerCodeError("/templates", resp.Code, resp.Msg)
 	}
 
-	dataBytes, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, 0, newParseError("/templates", err)
-	}
 	var templates []TemplateItem
-	if err := json.Unmarshal(dataBytes, &templates); err != nil {
-		return nil, 0, newParseError("/templates", err)
+	if err := decodePaginatedData("/templates", resp.Data, &templates); err != nil {
+		return nil, 0, err
 	}
 
 	return templates, resp.Total, nil
@@ -602,9 +596,6 @@ func (c *APIClient) FetchBanksByOwner(owner, bankName string, limit, offset int)
 	if limit == 0 {
 		limit = 50
 	}
-	if offset == 0 {
-		offset = 0
-	}
 
 	query := fmt.Sprintf("?owner=%s&limit=%d&offset=%d", url.QueryEscape(owner), limit, offset)
 	if bankName != "" {
@@ -619,13 +610,9 @@ func (c *APIClient) FetchBanksByOwner(owner, bankName string, limit, offset int)
 		return nil, 0, newServerCodeError("/banks/owner", resp.Code, resp.Msg)
 	}
 
-	dataBytes, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, 0, newParseError("/banks/owner", err)
-	}
 	var banks []BankItem
-	if err := json.Unmarshal(dataBytes, &banks); err != nil {
-		return nil, 0, newParseError("/banks/owner", err)
+	if err := decodePaginatedData("/banks/owner", resp.Data, &banks); err != nil {
+		return nil, 0, err
 	}
 
 	return banks, resp.Total, nil
@@ -680,9 +667,6 @@ func (c *APIClient) LoadLoginLogs(limit, offset int) ([]LoginLogItem, int, error
 	if limit == 0 {
 		limit = 50
 	}
-	if offset == 0 {
-		offset = 0
-	}
 
 	endpoint := fmt.Sprintf("/login-logs?limit=%d&offset=%d", limit, offset)
 	if err := c.doRequest("GET", endpoint, nil, &resp); err != nil {
@@ -693,13 +677,9 @@ func (c *APIClient) LoadLoginLogs(limit, offset int) ([]LoginLogItem, int, error
 		return nil, 0, newServerCodeError("/login-logs", resp.Code, resp.Msg)
 	}
 
-	dataBytes, err := json.Marshal(resp.Data)
-	if err != nil {
-		return nil, 0, newParseError("/login-logs", err)
-	}
 	var logs []LoginLogItem
-	if err := json.Unmarshal(dataBytes, &logs); err != nil {
-		return nil, 0, newParseError("/login-logs", err)
+	if err := decodePaginatedData("/login-logs", resp.Data, &logs); err != nil {
+		return nil, 0, err
 	}
 
 	return logs, resp.Total, nil

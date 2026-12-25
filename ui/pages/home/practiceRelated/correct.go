@@ -67,10 +67,8 @@ func validateQuestionInput(content string, answers []string) error {
 // 核心业务逻辑：
 //  1. 使用 defer 和 recover 机制捕获可能的 panic 并转换为错误返回。
 //  2. 构建 parser.BankData 对象，设置 DisplayName 和 StorageKey，并为 Questions 切片分配容量。
-//  3. 遍历 state.Questions，将每个 core.Question 转换为 parser.QuestionItem：
-//     - 将题目 ID 转换为整数。
-//     - 将选项列表转换为 map[string]string 格式（键为选项标签，值为选项文本）。
-//     - 根据题目类型（填空题或问答题）使用 "、" 连接答案，否则直接拼接答案字符串。
+//  3. 遍历 state.Questions，经 core.QuestionToBankItem 将每个 core.Question 转换为
+//     parser.QuestionItem（与 export 导出共用同一逆向转换，答案拼接规则单点定义）。
 //  4. 将 BankData 对象序列化为 JSON 数据。
 //  5. 获取存储目录路径，并构造完整的保存文件路径（{StorageKey}.json）。
 //  6. 使用 storageRelated.AtomicWriteFileWithChecksum 原子写入（temp+rename、0600、带 SHA-256 校验和），与全项目其他写入路径统一。
@@ -88,27 +86,7 @@ func SyncStateToDisk(state *core.AppState) (err error) {
 	}
 
 	for i, q := range state.Questions {
-		optMap := make(map[string]string)
-		for _, opt := range q.Options {
-			optMap[opt.Label] = opt.Text
-		}
-
-		var ansStr string
-		if q.Type == "填空题" || q.Type == "问答题" {
-			ansStr = strings.Join(q.Answers, "、")
-		} else {
-			ansStr = strings.Join(q.Answers, "")
-		}
-
-		bankData.Questions[i] = parser.QuestionItem{
-			ID:         q.ID,
-			Type:       q.Type,
-			Content:    q.Content,
-			Answer:     ansStr,
-			Options:    optMap,
-			RawIndex:   i + 1,
-			Difficulty: q.Difficulty,
-		}
+		bankData.Questions[i] = core.QuestionToBankItem(q, i+1)
 	}
 
 	jsonData, err := json.Marshal(bankData)
@@ -321,15 +299,15 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 				return
 			}
 			editQ.Content = content
-			rawAnswers := strings.Split(strings.TrimSpace(ansEntry.Text), "、")
-			answers := make([]string, 0, len(rawAnswers))
-			for _, a := range rawAnswers {
-				a = parser.SanitizeText(strings.TrimSpace(a))
-				if a != "" {
-					answers = append(answers, a)
-				}
+			// 填空/问答答案是自由文本：完整保留为单个文本元素（与 ConvertBankQuestion
+			// 的表示统一）。按 "、" 拆分会破坏本身含 "、" 的答案（问答/自由文本），
+			// 且与转换输出表示不一致，导致下游按 "" 拼接的考试卡片/线格式丢失分隔符。
+			ansText := strings.TrimSpace(ansEntry.Text)
+			if ansText != "" {
+				editQ.Answers = []string{parser.SanitizeText(ansText)}
+			} else {
+				editQ.Answers = []string{}
 			}
-			editQ.Answers = answers
 			ExecuteSave(w, state, editQ, onRefresh)
 		}
 
@@ -597,13 +575,23 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 //  6. 如果成功，则通过 customElements.ShowCustomInformation 显示成功提示（有清除时
 //     附说明），并调用 onRefresh() 刷新 UI。
 func ExecuteSave(w fyne.Window, state *core.AppState, editQ core.Question, onRefresh func()) {
-	// 统一兜底：清理控制字符并按 rune 安全截断（调用方已校验，此处为防御性处理）
-	editQ.Content = parser.TruncateRunes(parser.SanitizeText(editQ.Content), maxQuestionContentLen)
+	// 统一兜底：清理控制字符并按 rune 安全截断（调用方已校验，此处为防御性处理；
+	// 上限为正的编译期常量，TruncateRunes 不会因负数上限报错，仍显式留痕兜底）。
+	truncateField := func(s string, maxRunes int) string {
+		cleaned := parser.SanitizeText(s)
+		out, terr := parser.TruncateRunes(cleaned, maxRunes)
+		if terr != nil {
+			slog.Error("TruncateRunes rejected invalid limit", "maxRunes", maxRunes, "err", terr)
+			return cleaned
+		}
+		return out
+	}
+	editQ.Content = truncateField(editQ.Content, maxQuestionContentLen)
 	for i := range editQ.Options {
-		editQ.Options[i].Text = parser.TruncateRunes(parser.SanitizeText(editQ.Options[i].Text), maxQuestionContentLen)
+		editQ.Options[i].Text = truncateField(editQ.Options[i].Text, maxQuestionContentLen)
 	}
 	for i, a := range editQ.Answers {
-		editQ.Answers[i] = parser.TruncateRunes(parser.SanitizeText(a), maxAnswerLen)
+		editQ.Answers[i] = truncateField(a, maxAnswerLen)
 	}
 	// 在 ModeMu 内原位替换 Questions/CurrentList：与 ReplaceCurrentList/
 	// MovePracticeIndex 等锁内访问 CurrentList 的路径互斥，避免与后台自动跳转
@@ -948,7 +936,14 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 			}
 			ansEntry.Wrapping = fyne.TextWrapBreak
 			ansEntry.OnChanged = func(s string) {
-				qData.answers = strings.Split(strings.TrimSpace(s), "、")
+				// 填空/问答答案是自由文本：完整保留为单个文本元素（与编辑对话框/
+				// ConvertBankQuestion 的表示统一），不按 "、" 拆分。
+				t := strings.TrimSpace(s)
+				if t == "" {
+					qData.answers = []string{}
+				} else {
+					qData.answers = []string{t}
+				}
 			}
 
 			// 根据题型设置初始行数：填空题1行，问答题3行
@@ -1190,6 +1185,12 @@ func ShowEditBankNameDialog(w fyne.Window, state *core.AppState, onRefresh func(
 			// 同步重命名，否则旧文件成为孤儿、新名称找不到它们，错题/收藏/
 			// 记录会看似全部丢失。先重命名影子文件再写题库主文件；若主文件
 			// 写入失败则回滚影子文件，保持两者一致。
+			//
+			// 改名前先冲刷待执行的防抖保存：防抖任务捕获的是调度时的旧题库快照，
+			// 若不先落盘就重命名，迟到的保存会把数据写回旧名称的影子文件（已被
+			// 重命名走），新名称文件丢失最新进度。冲刷后数据先落到旧名称文件，
+			// 再随 RenameShadowFiles 一并迁移到新名称。
+			storageRelated.FlushPendingSaves()
 			oldName := state.CurrentFileName
 			if err := storageRelated.RenameShadowFiles(oldName, newName); err != nil {
 				// 弹窗前留痕：影子文件重命名失败会导致错题/收藏/记录与题库脱钩。

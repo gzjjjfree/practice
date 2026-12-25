@@ -3,11 +3,13 @@ package managementRelated
 import (
 	"fmt"
 	"sort"
+	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/gzjjjfree/practice/core"
@@ -33,10 +35,12 @@ import (
 //  3. 定义 refreshUserList 函数用于获取并渲染用户列表：
 //     - 检查用户权限，非管理员或未登录则提示并返回主页。
 //     - 显示加载指示器。
-//     - 调用 state.FetchUsers 获取用户数据。
+//     - 调用 state.FetchUsers 按页获取用户数据（服务端分页，每页 core.PaginationPageSize 条）。
 //     - 过滤掉 superadmin 和 createdBy 为 0 的用户。
 //     - 根据特定规则对用户进行排序：superadmin 的直接非管理员用户优先，然后是每个管理员及其管理的用户。
 //     - 批量构建用户卡片并渲染到 UI。
+//  4. 列表底部提供分页控制条（上一页/下一页 + "共 N 条 · 第 X/Y 页"提示），
+//     超过单页容量的用户通过翻页查看与管理。
 func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	// 返回按钮：用于返回到主页。标识符为 backBtn，功能为触发 backToHome 回调函数以退出当前用户管理页面并返回主界面。
 	backBtn := customElements.NewButton(customElements.ButtonSpec{
@@ -66,6 +70,15 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	// User list
 	var userListVBox *fyne.Container
 	var refreshUserList func()
+
+	// 分页状态：currentUserPage 为当前页（0-based）。fetchingUsers 防止翻页/刷新并发重复请求——
+	// doAPIRequest 在后台 goroutine 执行，无守卫时两次请求的响应可能乱序返回，
+	// 导致列表内容与页码不一致。
+	var (
+		currentUserPage int
+		fetchingUsers   bool
+		fetchUsersPage  func(page int)
+	)
 
 	// 操作按钮行
 	// 创建用户按钮：用于打开创建新用户对话框。标识符为 createUserBtn，功能为调用 showCreateUserDialog 创建新用户，并在创建成功后刷新用户列表。
@@ -120,12 +133,23 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 		actionRow = container.NewHBox(createUserBtn)
 	}
 
-	refreshUserList = func() {
-		if !state.IsAdmin || !state.IsLoggedIn {
-			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.UserManageNoAdminPermissionMsg, w)
-			backToHome()
+	// 分页控制条：上一页 / 页信息（共 N 条 · 第 X/Y 页）/ 下一页，置于列表底部。
+	userPagination := newPaginationBar(
+		func() {
+			if currentUserPage > 0 {
+				fetchUsersPage(currentUserPage - 1)
+			}
+		},
+		func() {
+			fetchUsersPage(currentUserPage + 1)
+		},
+	)
+
+	fetchUsersPage = func(page int) {
+		if fetchingUsers {
 			return
 		}
+		fetchingUsers = true
 
 		if userListVBox == nil {
 			userListVBox = container.NewVBox()
@@ -138,7 +162,8 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 		userListVBox.Objects = []fyne.CanvasObject{container.NewPadded(loadingText)}
 		userListVBox.Refresh()
 
-		state.FetchUsers(100, 0, func(success bool, users []network.UserItem, total int, msg string) {
+		state.FetchUsers(core.PaginationPageSize, page*core.PaginationPageSize, func(success bool, users []network.UserItem, total int, msg string) {
+			fetchingUsers = false
 			if !success {
 				errText := canvas.NewText(core.AdminErrorText+": "+msg, core.HexColor(core.ColorWrongBorder))
 				errText.TextSize = core.FontSizeBody
@@ -147,6 +172,23 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 				userListVBox.Refresh()
 				return
 			}
+
+			totalPages := (total + core.PaginationPageSize - 1) / core.PaginationPageSize
+			if totalPages < 1 {
+				totalPages = 1
+			}
+
+			// 删除后当前页可能变空（如删除末页最后一条）：回退到最后一个有效页重新拉取，避免空白页。
+			if len(users) == 0 && page > 0 && total > 0 {
+				maxPage := (total - 1) / core.PaginationPageSize
+				if page > maxPage {
+					fetchUsersPage(maxPage)
+					return
+				}
+			}
+
+			currentUserPage = page
+			userPagination.update(currentUserPage, totalPages, total)
 
 			if len(users) == 0 {
 				noDataText := canvas.NewText(core.UserManageNoUsersMsg, core.HexColor(core.TextMutedColor))
@@ -169,6 +211,16 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 				filteredUsers = append(filteredUsers, u)
 			}
 			users = filteredUsers
+
+			if len(users) == 0 {
+				// 当前页用户全部被上述规则过滤（superadmin/系统用户不在本页展示）
+				noVisibleText := canvas.NewText(core.UserManagePageNoVisibleMsg, core.HexColor(core.TextMutedColor))
+				noVisibleText.TextSize = core.FontSizeBody
+				noVisibleText.Alignment = fyne.TextAlignCenter
+				userListVBox.Objects = []fyne.CanvasObject{container.NewPadded(noVisibleText)}
+				userListVBox.Refresh()
+				return
+			}
 
 			// Sort users: superadmin's direct non-admin users first, then each admin with their managed users
 			sort.Slice(users, func(i, j int) bool {
@@ -240,13 +292,23 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 		})
 	}
 
+	refreshUserList = func() {
+		if !state.IsAdmin || !state.IsLoggedIn {
+			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.UserManageNoAdminPermissionMsg, w)
+			backToHome()
+			return
+		}
+		// 刷新停留当前页（增删改后由回调触发）；越界回退由 fetchUsersPage 内部处理。
+		fetchUsersPage(currentUserPage)
+	}
+
 	// Initial render
 	refreshUserList()
 
 	scrollContent := container.NewVScroll(userListVBox)
 	scrollContent.SetMinSize(fyne.NewSize(0, core.UserManageScrollMinHeight))
 
-	contentArea := container.NewBorder(actionRow, nil, nil, nil, scrollContent)
+	contentArea := container.NewBorder(actionRow, container.NewPadded(userPagination.bar), nil, nil, scrollContent)
 	mainLayout := container.NewBorder(topBar, nil, nil, nil, contentArea)
 	wRootLayout := container.NewStack(pageBg, mainLayout)
 	w.SetContent(wRootLayout)
@@ -420,7 +482,7 @@ func showCreateUserDialog(w fyne.Window, state *core.AppState, onCreated func())
 			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.UserManageEmptyFieldsMsg, w)
 			return
 		}
-		if len(password) < 6 {
+		if utf8.RuneCountInString(password) < 6 {
 			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.UserManagePasswordLengthMsg, w)
 			return
 		}
@@ -510,6 +572,11 @@ func showUpdateUserDialog(w fyne.Window, state *core.AppState, user *network.Use
 		newUsername := usernameEntry.Text
 		newPassword := passwordEntry.Text
 
+		if newPassword != "" && utf8.RuneCountInString(newPassword) < 6 {
+			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.UserManagePasswordLengthMsg, w)
+			return
+		}
+
 		req := network.UpdateUserReq{}
 		if newUsername != "" {
 			req.Username = &newUsername
@@ -564,8 +631,10 @@ func showUpdateUserDialog(w fyne.Window, state *core.AppState, user *network.Use
 //  2. 定义 refreshAdminList 函数用于获取并渲染管理员列表：
 //     - 检查用户权限，非管理员或未登录则提示并返回主页。
 //     - 显示加载指示器。
-//     - 调用 state.FetchAdmins 获取管理员数据。
+//     - 调用 state.FetchAdmins 按页获取管理员数据（服务端分页，每页 core.PaginationPageSize 条）。
 //     - 批量构建管理员卡片并渲染到 UI。
+//  3. 列表底部提供分页控制条（上一页/下一页 + "共 N 条 · 第 X/Y 页"提示），
+//     超过单页容量的管理员通过翻页查看。
 func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	// 返回按钮：用于返回到主页。标识符为 backBtn，功能为触发 backToHome 回调函数以退出当前管理员管理页面并返回主界面。
 	backBtn := customElements.NewButton(customElements.ButtonSpec{
@@ -596,12 +665,30 @@ func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	var adminListVBox *fyne.Container
 	var refreshAdminList func()
 
-	refreshAdminList = func() {
-		if !state.IsAdmin || !state.IsLoggedIn {
-			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.AdminManageNoAdminPermissionMsg, w)
-			backToHome()
+	// 分页状态：语义与 ShowUserManage 相同（currentAdminPage 为当前页，fetchingAdmins 防并发重复请求）。
+	var (
+		currentAdminPage int
+		fetchingAdmins   bool
+		fetchAdminsPage  func(page int)
+	)
+
+	// 分页控制条：上一页 / 页信息（共 N 条 · 第 X/Y 页）/ 下一页，置于列表底部。
+	adminPagination := newPaginationBar(
+		func() {
+			if currentAdminPage > 0 {
+				fetchAdminsPage(currentAdminPage - 1)
+			}
+		},
+		func() {
+			fetchAdminsPage(currentAdminPage + 1)
+		},
+	)
+
+	fetchAdminsPage = func(page int) {
+		if fetchingAdmins {
 			return
 		}
+		fetchingAdmins = true
 
 		if adminListVBox == nil {
 			adminListVBox = container.NewVBox()
@@ -614,7 +701,8 @@ func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 		adminListVBox.Objects = []fyne.CanvasObject{container.NewPadded(loadingText)}
 		adminListVBox.Refresh()
 
-		state.FetchAdmins(100, 0, func(success bool, admins []network.UserItem, total int, msg string) {
+		state.FetchAdmins(core.PaginationPageSize, page*core.PaginationPageSize, func(success bool, admins []network.UserItem, total int, msg string) {
+			fetchingAdmins = false
 			if !success {
 				errText := canvas.NewText(core.AdminErrorText+": "+msg, core.HexColor(core.ColorWrongBorder))
 				errText.TextSize = core.FontSizeBody
@@ -623,6 +711,23 @@ func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 				adminListVBox.Refresh()
 				return
 			}
+
+			totalPages := (total + core.PaginationPageSize - 1) / core.PaginationPageSize
+			if totalPages < 1 {
+				totalPages = 1
+			}
+
+			// 管理员被移出管理员列表后当前页可能变空：回退到最后一个有效页重新拉取。
+			if len(admins) == 0 && page > 0 && total > 0 {
+				maxPage := (total - 1) / core.PaginationPageSize
+				if page > maxPage {
+					fetchAdminsPage(maxPage)
+					return
+				}
+			}
+
+			currentAdminPage = page
+			adminPagination.update(currentAdminPage, totalPages, total)
 
 			if len(admins) == 0 {
 				noDataText := canvas.NewText(core.AdminManageNoAdminsMsg, core.HexColor(core.TextMutedColor))
@@ -646,13 +751,22 @@ func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 		})
 	}
 
+	refreshAdminList = func() {
+		if !state.IsAdmin || !state.IsLoggedIn {
+			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.AdminManageNoAdminPermissionMsg, w)
+			backToHome()
+			return
+		}
+		fetchAdminsPage(currentAdminPage)
+	}
+
 	// Initial render
 	refreshAdminList()
 
 	scrollContent := container.NewVScroll(adminListVBox)
 	scrollContent.SetMinSize(fyne.NewSize(0, core.UserManageScrollMinHeight))
 
-	mainLayout := container.NewBorder(topBar, nil, nil, nil, scrollContent)
+	mainLayout := container.NewBorder(topBar, container.NewPadded(adminPagination.bar), nil, nil, scrollContent)
 	wRootLayout := container.NewStack(pageBg, mainLayout)
 	w.SetContent(wRootLayout)
 }
@@ -695,4 +809,86 @@ func buildAdminCard(admin *network.UserItem, state *core.AppState) fyne.CanvasOb
 	)
 
 	return customElements.CreateCard(cardContent)
+}
+
+// paginationBar 用户/管理员列表共用的分页控制条：上一页按钮、页信息文本
+// （"共 N 条 · 第 X/Y 页"）、下一页按钮。
+type paginationBar struct {
+	bar      *fyne.Container
+	prevBtn  *customElements.CustomButton
+	nextBtn  *customElements.CustomButton
+	infoText *canvas.Text
+}
+
+// newPaginationBar 创建分页控制条。onPrev/onNext 为翻页回调，调用方负责页码
+// 边界处理；按钮自身在首页/末页由 update 自动禁用。
+func newPaginationBar(onPrev, onNext func()) *paginationBar {
+	prevBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.PaginationPrevBtnText,
+		Width:       core.NavButtonWidth,
+		Height:      core.NavButtonHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeBody,
+		Bold:        false,
+		Disabled:    true, // 初始即第 1 页：上一页禁用
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    onPrev,
+	})
+
+	nextBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.PaginationNextBtnText,
+		Width:       core.NavButtonWidth,
+		Height:      core.NavButtonHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeBody,
+		Bold:        false,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    onNext,
+	})
+
+	infoText := canvas.NewText("", core.HexColor(core.TextSecondaryColor))
+	infoText.TextSize = core.FontSizeSubtitle
+	infoText.Alignment = fyne.TextAlignCenter
+
+	// 两端 Spacer 使按钮与页信息在控制条中水平居中。
+	bar := container.NewHBox(
+		layout.NewSpacer(),
+		prevBtn,
+		container.NewGridWrap(fyne.NewSize(core.SpacingSmall, 1)),
+		infoText,
+		container.NewGridWrap(fyne.NewSize(core.SpacingSmall, 1)),
+		nextBtn,
+		layout.NewSpacer(),
+	)
+
+	return &paginationBar{bar: bar, prevBtn: prevBtn, nextBtn: nextBtn, infoText: infoText}
+}
+
+// update 刷新分页条状态：page 为当前页（0-based），totalPages 为总页数，
+// total 为服务器返回的总条数。首页禁用"上一页"，末页禁用"下一页"。
+func (p *paginationBar) update(page, totalPages, total int) {
+	p.infoText.Text = fmt.Sprintf(core.PaginationInfoTemplate, total, page+1, totalPages)
+	p.infoText.Refresh()
+
+	if page <= 0 {
+		p.prevBtn.Disable()
+	} else {
+		p.prevBtn.Enable()
+	}
+	if page >= totalPages-1 {
+		p.nextBtn.Disable()
+	} else {
+		p.nextBtn.Enable()
+	}
 }

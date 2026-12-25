@@ -222,6 +222,9 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 
 				state.CurrentList = filteredList
 				state.Title = fmt.Sprintf("%s - %s", practiceMode, typeStr)
+				// 清除考试详情回看标记：练习模式是持久（落盘）会话，影子文件写入
+				// 必须恢复，否则回看标记泄漏进来会静默跳过保存造成进度丢失。
+				state.ReviewOnly = false
 
 				empty := len(state.CurrentList) == 0 && practiceMode != "修正题目"
 				if !empty {

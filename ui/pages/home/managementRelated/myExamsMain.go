@@ -8,6 +8,7 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"log/slog"
 	"strings"
 )
 
@@ -93,6 +94,9 @@ func ShowMyExams(w fyne.Window, state *core.AppState, backToHome func()) {
 					showExamDetailPage(w, state, &examItem, func() {
 						ShowMyExams(w, state, backToHome)
 					})
+				}, func() {
+					// View exam summary dialog（进行中/考试中：含暂停入口，规范 3.5.3/9.1）
+					showExamDetailDialog(w, state, &examItem)
 				})
 				examListVBox.Add(examCard)
 				examListVBox.Add(container.NewGridWrap(fyne.NewSize(1, 8)))
@@ -119,6 +123,8 @@ func ShowMyExams(w fyne.Window, state *core.AppState, backToHome func()) {
 //   - state: *core.AppState 类型，表示全局应用状态对象。
 //   - onStart: func() 类型，开始考试的回调函数（当考试状态为"进行中"且未提交时触发）。
 //   - onContinue: func() 类型，继续考试的回调函数（当考试状态为"考试中"时触发）。
+//   - onDetail: func() 类型，查看考试详情页面的回调函数（已交卷/已结束时触发，逐题回看）。
+//   - onViewDetail: func() 类型，查看考试详情对话框的回调函数（进行中/考试中触发，含暂停入口）。
 //
 // 返回值说明：
 //   - fyne.CanvasObject 类型，返回构建好的考试卡片 UI 组件。
@@ -128,7 +134,7 @@ func ShowMyExams(w fyne.Window, state *core.AppState, backToHome func()) {
 // 2. 构建考试名称、信息行（题目数、时长、开始/结束时间）、得分显示和状态徽章。
 // 3. 根据考试状态和是否已提交得分，动态生成不同的按钮组合（开始考试、继续考试、查看详情、未开放）。
 // 4. 返回一个包含所有元素的卡片 UI 组件。
-func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppState, onStart func(), onContinue func(), onDetail func()) fyne.CanvasObject {
+func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppState, onStart func(), onContinue func(), onDetail func(), onViewDetail func()) fyne.CanvasObject {
 	// 状态徽章颜色映射
 	statusColor := core.TextMutedColor
 	statusText := exam.Status
@@ -186,8 +192,29 @@ func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppSta
 	// 按钮行：根据考试状态显示不同按钮
 	var buttonsRow fyne.CanvasObject
 
+	// viewDetailBtn: 详情按钮（次要样式），标识符为"详情"。
+	// 功能与业务用途：仅在进行中/考试中状态与主按钮并排显示，点击打开考试详情对话框
+	// （showExamDetailDialog），查看考试状态/时间/得分信息，并在考试进行中时提供暂停入口
+	// （规范 3.5.3/9.1，通过调用 onViewDetail 回调函数实现）。
+	viewDetailBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "详情",
+		Width:       core.ActionBtnWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: 1.5,
+		TextSize:    16,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    onViewDetail,
+	})
+
 	if exam.Status == "active" && exam.Score == nil {
-		// 进行中的考试且未提交：显示"开始考试"按钮并居中
+		// 进行中的考试且未提交：显示"详情"+"开始考试"按钮并居中
 		// startBtn: 开始考试按钮，标识符为 core.MyExamsStartExamBtnText。
 		// 功能与业务用途：点击该按钮可启动当前考试，进入全屏答题会话（通过调用 onStart 回调函数实现）。
 		startBtn := customElements.NewButton(customElements.ButtonSpec{
@@ -207,9 +234,9 @@ func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppSta
 			OnTapped:    onStart,
 		})
 
-		buttonsRow = container.NewCenter(startBtn)
+		buttonsRow = container.NewCenter(container.NewHBox(viewDetailBtn, startBtn))
 	} else if exam.Status == "in_progress" && exam.Score == nil {
-		// 考试中且未提交：显示"继续考试"按钮并居中
+		// 考试中且未提交：显示"详情"+"继续考试"按钮并居中
 		// continueBtn: 继续考试按钮，标识符为 core.MyExamsContinueExamBtnText。
 		// 功能与业务用途：点击该按钮可继续当前考试，进入全屏答题会话（通过调用 onContinue 回调函数实现）。
 		continueBtn := customElements.NewButton(customElements.ButtonSpec{
@@ -229,7 +256,7 @@ func buildMyExamCard(w fyne.Window, exam *network.MyExamItem, state *core.AppSta
 			OnTapped:    onContinue,
 		})
 
-		buttonsRow = container.NewCenter(continueBtn)
+		buttonsRow = container.NewCenter(container.NewHBox(viewDetailBtn, continueBtn))
 	} else if exam.Score != nil || exam.Status == "completed" {
 		// 已交卷/有得分/已结束：显示"考试详情"按钮
 		detailBtn := customElements.NewButton(customElements.ButtonSpec{
@@ -365,6 +392,15 @@ func startExamFlow(w fyne.Window, state *core.AppState, exam *network.MyExamItem
 // enterExamSession 将服务器题目转换为本地格式、写入考试会话状态并渲染考试页面。
 // savedAnswers 为续考时服务端回填的已保存答案（开始考试时为 nil）。
 func enterExamSession(w fyne.Window, state *core.AppState, exam *network.MyExamItem, sessionID string, questions []network.ServerQuestion, savedAnswers map[string]string, onBack func()) {
+	// 防御性诊断：考试快照的题目 ID 应当唯一（组卷时已由 disambiguate*QuestionIDs
+	// 唯一化）。历史考试可能含重复 ID（旧版本多题库组卷未去重）——重复 ID 会使
+	// state.ExamAnswers 串题、服务端答案映射歧义（save-answers 全量覆盖、submit
+	// 按 ID 批改）。客户端无法在 ID 重复时正确区分答案，此处留痕便于线上诊断。
+	if dups := duplicateQuestionIDs(questions); len(dups) > 0 {
+		slog.Warn("exam snapshot contains duplicate question ids; answers may be conflated and the server-side answer map is ambiguous",
+			"examID", exam.ExamID, "sessionID", sessionID, "duplicateIDs", dups)
+	}
+
 	// 将服务器题目转换为本地格式
 	// 规范 3.5.2：题型为线格式（英文），规范化为中文 UI 题型；考试进行中不含标准答案。
 	localQuestions := make([]core.Question, len(questions))
@@ -425,4 +461,26 @@ func enterExamSession(w fyne.Window, state *core.AppState, exam *network.MyExamI
 
 	// 渲染考试 UI
 	renderMyExamPage(w, state, onBack)
+}
+
+// duplicateQuestionIDs 返回 questions 中重复出现的题目 ID（经 formatQuestionID
+// 字符串化后比对，每个重复 ID 只记录一次，按首次重复出现的顺序）。用于用户侧
+// 防御性诊断：正常考试快照的 ID 唯一，历史考试可能含重复 ID（旧版本多题库
+// 组卷未去重）。返回空切片表示无重复。
+func duplicateQuestionIDs(questions []network.ServerQuestion) []string {
+	seen := make(map[string]bool, len(questions))
+	reported := make(map[string]bool, len(questions))
+	var dups []string
+	for _, q := range questions {
+		id := formatQuestionID(q.ID)
+		if seen[id] {
+			if !reported[id] {
+				reported[id] = true
+				dups = append(dups, id)
+			}
+		} else {
+			seen[id] = true
+		}
+	}
+	return dups
 }

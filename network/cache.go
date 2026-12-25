@@ -55,21 +55,30 @@ func (c *lruCache) put(key, endpoint string, body []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// Drop any existing entry for key first so an uncacheable replacement cannot
+	// leave stale data under the same key.
 	if elem, exists := c.items[key]; exists {
-		c.evictList.MoveToFront(elem)
-		item := elem.Value.(*cacheItem)
-		c.totalSize -= int64(len(item.body))
-		item.body = body
-		item.endpoint = endpoint
-		item.timestamp = time.Now()
-		c.totalSize += int64(len(body))
+		old := elem.Value.(*cacheItem)
+		c.evictList.Remove(elem)
+		delete(c.items, key)
+		c.totalSize -= int64(len(old.body))
+	}
+
+	// A single entry that alone exceeds the total budget must never be inserted:
+	// evicting other entries can only shrink totalSize by their own bytes, and
+	// after draining the cache the new entry would still make totalSize > maxBytes.
+	// Skipping it keeps the cache within its configured bound and lets the caller
+	// refetch the response next time.
+	if c.maxBytes > 0 && int64(len(body)) > c.maxBytes {
 		return
 	}
 
 	// Evict by entry count and by total resident bytes so large bank payloads
-	// cannot grow the cache without bound.
-	for (c.evictList.Len() >= c.capacity && c.evictList.Len() > 0) ||
-		(c.maxBytes > 0 && c.totalSize+int64(len(body)) > c.maxBytes && c.evictList.Len() > 0) {
+	// cannot grow the cache without bound. Because put refuses entries larger
+	// than maxBytes, evicting everything always makes room for the new entry.
+	for c.evictList.Len() > 0 &&
+		((c.capacity > 0 && c.evictList.Len() >= c.capacity) ||
+			(c.maxBytes > 0 && c.totalSize+int64(len(body)) > c.maxBytes)) {
 		oldest := c.evictList.Back()
 		if oldest == nil {
 			break

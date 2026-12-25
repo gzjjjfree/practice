@@ -447,6 +447,12 @@ func DeleteBank(w fyne.Window, state *core.AppState) {
 		return
 	}
 
+	// 删除题库前冲刷待执行的防抖保存：防抖任务捕获的是调度时的题库快照（含被删
+	// 题库名），若不先落盘就删除影子文件，迟到的保存回调会在删除之后触发，把数据
+	// 写回（重建）被删题库的 {名称}_答题记录.json / _错题集.json，产生孤儿文件。
+	// 冲刷同步等待所有待执行/在途写入完成，之后再删除影子文件即杜绝重建。
+	storageRelated.FlushPendingSaves()
+
 	storageDir := storageRelated.GetStorageDir()
 
 	// 影子文件以题库显示名命名（{名称}_错题集.json 等），显示名必须从被删除的
@@ -483,12 +489,12 @@ func DeleteBank(w fyne.Window, state *core.AppState) {
 	} else {
 		state.CurrentStorageKey = ""
 		state.CurrentFileName = "未选择题库"
-		// Questions/CurrentList 清空必须在 ModeMu 内完成（见 core.PracticeState
-		// 并发约定）：后台自动跳转协程在锁内读取 len(CurrentList)，锁外清空会与其竞争。
-		state.ModeMu.Lock()
-		state.Questions = nil
-		state.CurrentList = nil
-		state.ModeMu.Unlock()
+		// 完整重置会话：清空 Questions/CurrentList（ModeMu 内，避免与后台自动跳转
+		// 协程竞争）及 ModeRecords/ModeIndices/Title/UserAnswers/Submitted/WrongSet/
+		// FavSet，杜绝被删题库的会话残留。此前仅清 Questions/CurrentList，ModeRecords
+		// 等残留若被后续保存写进"未选择题库"影子文件即造成污染。ResetPracticeSession
+		// 开头的冲刷在 DeleteBank 入口已执行过，此处为 no-op。
+		state.ResetPracticeSession()
 
 		// 务必同步清空偏好记录，防止下次打开 APP 时报错。
 		// fyne.CurrentApp() 在 headless/测试上下文可能为 nil，须防护避免 panic。

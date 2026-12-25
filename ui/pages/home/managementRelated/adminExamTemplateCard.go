@@ -12,16 +12,17 @@ import (
 	"strings"
 )
 
-// buildTemplateCardForPushExam 为模板项创建一个卡片，只保留删除按钮。
+// buildTemplateCardForPushExam 为模板项创建一个卡片，包含取消考试与删除按钮。
 //
 // 参数:
 //   - tmpl: *network.TemplateItem 类型，表示模板项的基本信息。
 //   - state: *core.AppState 类型，表示全局应用状态。
+//   - onCancel: func() 类型，取消考试按钮的回调函数（弹出取消确认对话框，规范 3.4.6）。
 //   - onDelete: func() 类型，删除按钮的回调函数。
 //
 // 返回值:
 //   - fyne.CanvasObject 类型，返回构建好的模板卡片对象。
-func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppState, onDelete func()) fyne.CanvasObject {
+func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppState, onCancel func(), onDelete func()) fyne.CanvasObject {
 	// Card background
 	bg := canvas.NewRectangle(core.HexColor(core.CardBgColor))
 	bg.CornerRadius = core.TemplateCardCornerRadius
@@ -77,6 +78,25 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 
 	timeInfoContainer := container.NewVBox(startTimeText, endTimeText)
 
+	// 取消考试按钮：标识符为"cancelExamBtn"，功能为点击后弹出确认对话框以取消当前模板的考试（调用 onCancel 回调）。
+	// 规范 3.4.6：取消为物理删除（无状态限制），影响用户数由服务器执行后返回（affected_count）。
+	cancelExamBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.TemplateCancelExamBtnText,
+		Width:       core.TemplateCancelExamBtnWidth,
+		Height:      core.TemplateBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.ColorWarningBg),
+		StrokeColor: core.HexColor(core.ColorWarningBorder),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    onCancel,
+	})
+
 	// 删除按钮：标识符为"deleteBtn"，功能为点击后弹出确认对话框以删除当前模板（调用 onDelete 回调）。
 	deleteBtn := customElements.NewButton(customElements.ButtonSpec{
 		Text:        core.TemplateDeleteBtnText,
@@ -95,7 +115,7 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 		OnTapped:    onDelete,
 	})
 
-	btnRow := container.NewHBox(deleteBtn)
+	btnRow := container.NewHBox(cancelExamBtn, deleteBtn)
 
 	cardContent := container.NewVBox(
 		nameText,
@@ -155,7 +175,9 @@ func showCancelExamConfirmForTemplate(w fyne.Window, state *core.AppState, tmpl 
 		core.TemplateCancelExamConfirmTitle,
 		"确定",
 		"取消",
-		customElements.NewCenterRichText(fmt.Sprintf(core.TemplateCancelExamConfirmMsg, tmpl.ExamName, 0)),
+		// 规范 3.4.6/D27：取消为物理删除，affected_count 仅在服务器执行后返回，
+		// 确认前无法预知影响用户数，故文案不承诺具体数量。
+		customElements.NewCenterRichText(fmt.Sprintf(core.TemplateCancelExamConfirmMsg, tmpl.ExamName)),
 		func(confirm bool) bool {
 			if confirm {
 				state.CancelExam(tmpl.TemplateID, "", func(success bool, affectedCount int, msg string) {

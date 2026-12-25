@@ -160,22 +160,26 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 					ws.sourceTab = 0
 					ws.localBankKeys = checkedKeys
 					ws.localQuestions = nil
+					// 换库/换源：整体重置选择/配额/确认状态（详见 resetSourceSelection），
+					// 防止旧选择"预选"新库同 ID 题目、陈旧配额与确认状态继续通过校验。
+					resetSourceSelection(ws)
 
+					var loadErrMsg string
 					for _, key := range checkedKeys {
 						filePath := fmt.Sprintf("%s/%s.json", storageDir, key)
 						data, err := storageRelated.ReadFileWithChecksum(filePath)
 						if err != nil {
 							// 弹窗前留痕：组卷读取本地题库文件失败属于系统故障，必须落日志。
 							slog.Error("failed to read local bank file for exam", "file", filePath, "err", err)
-							customElements.ShowCustomInformation(core.AdminErrorText, core.AdminReadFileErrMsg+err.Error(), w)
-							return
+							loadErrMsg = core.AdminReadFileErrMsg + err.Error()
+							break
 						}
 						var bankData parser.BankData
 						if err := json.Unmarshal(data, &bankData); err != nil {
 							// 弹窗前留痕：组卷解析本地题库文件失败通常意味着文件损坏，必须落日志。
 							slog.Error("failed to parse local bank file for exam", "file", filePath, "err", err)
-							customElements.ShowCustomInformation(core.AdminErrorText, core.AdminParseJSONErrMsg, w)
-							return
+							loadErrMsg = core.AdminParseJSONErrMsg
+							break
 						}
 						if bankData.DisplayName == "" {
 							bankData.DisplayName = parser.ExtractFileName(key)
@@ -183,6 +187,17 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 						bankQuestions := convertBankDataToQuestions(&bankData)
 						ws.localQuestions = append(ws.localQuestions, bankQuestions...)
 					}
+					if loadErrMsg != "" {
+						customElements.ShowCustomInformation(core.AdminErrorText, loadErrMsg, w)
+						// 来源已切换但加载失败：仍重建后续页以呈现重置后的状态，
+						// 避免旧页面卡片继续持有旧 selectedQIDs 引用、写入已脱离状态的映射。
+						updateSourceSelection(ws, localBtn, serverBtn, w, state)
+						return
+					}
+					// 多本地题库组卷：不同题库的位置性编号（"1"、"2"…）会跨题库碰撞，
+					// 先唯一化再进入选择/组卷流程，避免考试快照 ID 重复导致答案串题、
+					// 选择状态（selectedQIDs 以 ID 为键）互相污染。
+					disambiguateLocalQuestionIDs(ws.localQuestions)
 					updateSourceSelection(ws, localBtn, serverBtn, w, state)
 				},
 			})
@@ -301,6 +316,12 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 						ws.sourceTab = 1
 						ws.serverBankIDs = checkedBankIDs
 						ws.serverQuestions = nil
+						// 换库/换源：整体重置选择/配额/确认状态（详见 resetSourceSelection），
+						// 防止旧选择"预选"新库同 ID 题目、陈旧配额与确认状态继续通过校验。
+						resetSourceSelection(ws)
+						// 来源已切换：立即重建后续页（此时参数未确认，选题页显示占位提示），
+						// 避免下载期间旧页面卡片继续持有旧 selectedQIDs 引用、写入已脱离状态的映射。
+						updateSourceSelection(ws, localBtn, serverBtn, w, state)
 
 						// 下载选中的服务器题库数据
 						downloadCount := 0
@@ -321,12 +342,13 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 
 								downloadCount++
 								if downloadCount == totalBanks {
+									// 多服务器题库组卷：不同题库的题目 ID 可能跨题库碰撞，
+									// 全部下载完成后统一唯一化，再进入选择/组卷流程，
+									// 避免考试快照 ID 重复导致答案串题、选择状态互相污染。
+									disambiguateServerQuestionIDs(ws.serverQuestions)
 									updateSourceSelection(ws, localBtn, serverBtn, w, state)
 								}
 							})
-						}
-						if totalBanks == 0 {
-							updateSourceSelection(ws, localBtn, serverBtn, w, state)
 						}
 					},
 				})
@@ -389,10 +411,14 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 	))
 }
 
-// updateSourceSelection 更新题库来源选择状态并刷新题目列表。
+// updateSourceSelection 更新题库来源选择状态并重建向导后续页面。
 //
 // 功能说明：
-// 刷新本地题库和服务器题库按钮的视觉状态，并根据当前选中的题库来源刷新题目列表显示。
+// 刷新本地题库和服务器题库按钮的视觉状态，刷新题目列表显示，并按最新状态重建
+// 考试参数页、题目选择页、目标用户页与确认推送页。换库/换源后 selectedQIDs/
+// typeCounts/examParamsConfirmed 已被 resetSourceSelection 重置，后续页必须整体
+// 重建：否则旧页面卡片继续持有旧 selectedQIDs map 的引用（点击写入已脱离状态的
+// 映射，选择丢失），陈旧确认状态也会让向导带着旧配额继续。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
@@ -402,10 +428,22 @@ func updateSourceSelection(ws *AdminExamCreateState, localBtn, serverBtn *custom
 	localBtn.Refresh()
 	serverBtn.Refresh()
 	refreshQuestionList(ws)
-	if ws.wizard != nil && len(ws.wizard.Items) > 1 {
-		ws.wizard.Items[1].Content = buildExamParamsPage(ws, w, state)
-		ws.wizard.Refresh()
+	if ws.wizard == nil {
+		return
 	}
+	if len(ws.wizard.Items) > 1 {
+		ws.wizard.Items[1].Content = buildExamParamsPage(ws, w, state)
+	}
+	if len(ws.wizard.Items) > 2 {
+		ws.wizard.Items[2].Content = buildQuestionSelectPage(ws)
+	}
+	if len(ws.wizard.Items) > 3 {
+		ws.wizard.Items[3].Content = buildUserSelectPage(ws, w, state)
+	}
+	if len(ws.wizard.Items) > 4 {
+		ws.wizard.Items[4].Content = buildConfirmPage(ws, w, state)
+	}
+	ws.wizard.Refresh()
 }
 
 // refreshQuestionList 根据题库来源刷新题目列表显示。

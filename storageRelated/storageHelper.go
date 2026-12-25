@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -166,6 +168,29 @@ func ReadFileWithChecksum(absolutePath string) ([]byte, error) {
 
 	// Fallback for legacy un-secured JSON files
 	return bytesData, nil
+}
+
+// quarantineCorruptFile 将已存在但损坏/不可读的文件改名为 {原路径}.corrupt.{毫秒时间戳}，
+// 保留原始字节供人工恢复。
+//
+// 背景：加载路径（LoadSetFromLocal / LoadPracticeRecordsFromLocal）在读取/校验/解析
+// 失败时返回空集合/空记录，而后续保存会直接覆盖原路径——若不先隔离损坏文件，原始
+// 字节（可能部分可恢复的错题/收藏/答题记录）将被永久覆盖丢失。隔离名不以 .json
+// 结尾，不会被 RefreshLocalFilesList / FindExistingBankFiles 列为题库或影子文件。
+//
+// 文件不存在（正常缺失）或改名失败时仅留痕/跳过，不影响主流程。
+func quarantineCorruptFile(absolutePath string) {
+	if absolutePath == "" {
+		return
+	}
+	quarantined := fmt.Sprintf("%s.corrupt.%d", absolutePath, time.Now().UnixMilli())
+	if err := os.Rename(absolutePath, quarantined); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("failed to quarantine corrupted file", "file", absolutePath, "err", err)
+		}
+		return
+	}
+	slog.Warn("corrupted storage file quarantined for manual recovery", "file", absolutePath, "quarantined", quarantined)
 }
 
 // CleanupExpiredStorageFiles cleans up temporary atomic files older than 24 hours.

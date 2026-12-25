@@ -185,7 +185,8 @@ func batchStripLeadingNumbers(questions []QuestionItem, threshold int) {
 // It deliberately does NOT attempt regex-based HTML/script stripping: for a local
 // desktop app that renders question text as plain labels, such filters corrupt
 // legitimate content while providing only false assurance. Length limits are
-// enforced separately by TruncateRunes at the persistence boundary.
+// enforced separately by SanitizeBankData at the persistence boundary, which
+// reports overflow as an error instead of truncating silently.
 func SanitizeText(input string) string {
 	if input == "" {
 		return ""
@@ -203,38 +204,64 @@ func SanitizeText(input string) string {
 
 // TruncateRunes truncates a string to at most maxRunes runes, cutting on rune
 // boundaries so multi-byte content (e.g. Chinese text) is never split mid-character.
-func TruncateRunes(input string, maxRunes int) string {
+// A negative maxRunes is a programming error: it is reported as an error instead
+// of panicking inside the slice expression.
+func TruncateRunes(input string, maxRunes int) (string, error) {
+	if maxRunes < 0 {
+		return "", fmt.Errorf("TruncateRunes: maxRunes must be non-negative, got %d", maxRunes)
+	}
 	runes := []rune(input)
 	if len(runes) <= maxRunes {
-		return input
+		return input, nil
 	}
-	return string(runes[:maxRunes])
+	return string(runes[:maxRunes]), nil
 }
 
-// SanitizeBankData applies text sanitization to all fields in BankData and enforces content length limits.
-func SanitizeBankData(bank *BankData) {
+// SanitizeBankData applies text sanitization to all fields in BankData and
+// enforces content length limits. Limits are never applied silently: when a
+// limit would drop questions or truncate fields, a descriptive error is
+// returned so callers can surface the overflow to the user instead of
+// importing a lossy bank.
+func SanitizeBankData(bank *BankData) error {
 	if bank == nil {
-		return
+		return nil
 	}
 	bank.DisplayName = SanitizeText(bank.DisplayName)
 	bank.StorageKey = SanitizeText(bank.StorageKey)
 
-	// Limit max questions to prevent DoS / resource exhaustion
-	const maxQuestionsLimit = 50000
+	const (
+		maxQuestionsLimit = 50000 // DoS / resource exhaustion guard
+		maxContentRunes   = 10000
+		maxAnswerRunes    = 1000
+		maxOptionRunes    = 5000
+	)
+
 	if len(bank.Questions) > maxQuestionsLimit {
-		bank.Questions = bank.Questions[:maxQuestionsLimit]
+		return fmt.Errorf("question count %d exceeds maximum limit of %d, split the bank and re-import", len(bank.Questions), maxQuestionsLimit)
 	}
 
 	for i := range bank.Questions {
-		bank.Questions[i].Content = TruncateRunes(SanitizeText(bank.Questions[i].Content), 10000)
-		bank.Questions[i].Answer = TruncateRunes(SanitizeText(bank.Questions[i].Answer), 1000)
-		bank.Questions[i].Difficulty = SanitizeText(bank.Questions[i].Difficulty)
-		bank.Questions[i].SheetName = SanitizeText(bank.Questions[i].SheetName)
+		q := &bank.Questions[i]
+		q.Content = SanitizeText(q.Content)
+		q.Answer = SanitizeText(q.Answer)
+		q.Difficulty = SanitizeText(q.Difficulty)
+		q.SheetName = SanitizeText(q.SheetName)
 
-		for k, v := range bank.Questions[i].Options {
-			bank.Questions[i].Options[k] = TruncateRunes(SanitizeText(v), 5000)
+		if n := utf8.RuneCountInString(q.Content); n > maxContentRunes {
+			return fmt.Errorf("question %d content length %d exceeds maximum limit of %d runes", i+1, n, maxContentRunes)
+		}
+		if n := utf8.RuneCountInString(q.Answer); n > maxAnswerRunes {
+			return fmt.Errorf("question %d answer length %d exceeds maximum limit of %d runes", i+1, n, maxAnswerRunes)
+		}
+		for k, v := range q.Options {
+			cleaned := SanitizeText(v)
+			if n := utf8.RuneCountInString(cleaned); n > maxOptionRunes {
+				return fmt.Errorf("question %d option %s length %d exceeds maximum limit of %d runes", i+1, k, n, maxOptionRunes)
+			}
+			q.Options[k] = cleaned
 		}
 	}
+	return nil
 }
 
 // ==================== Core Parsing Engine ====================
@@ -319,8 +346,10 @@ func ParseBytesToBank(fileBytes []byte, fileName string, storageKey string) (ban
 		return nil, fmt.Errorf("unsupported file format (could not recognize xls/xlsx magic bytes)")
 	}
 
-	// XSS 过滤处理
-	SanitizeBankData(bank)
+	// XSS 过滤处理：超限不再静默裁剪，而是向调用方返回可见错误。
+	if err := SanitizeBankData(bank); err != nil {
+		return nil, err
+	}
 	return bank, nil
 }
 

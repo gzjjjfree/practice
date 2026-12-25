@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gzjjjfree/practice/parser"
@@ -33,6 +34,39 @@ func cacheableGet(method, endpoint string) bool {
 	return false
 }
 
+// isIdempotentMethod reports whether repeating the request is safe according to
+// HTTP semantics (RFC 9110 §9.2.2): GET/HEAD/OPTIONS/TRACE are safe and
+// PUT/DELETE are idempotent. POST and PATCH are neither safe nor idempotent
+// and are not auto-retried by default: when the response is lost after the
+// server committed the write, replaying the request can create a template,
+// submit an exam twice, or start a duplicate session. The documented
+// idempotent exception for POST /my-exams/start is in shouldRetryRequest.
+func isIdempotentMethod(method string) bool {
+	switch strings.ToUpper(method) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions,
+		http.MethodPut, http.MethodDelete, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
+}
+
+// shouldRetryRequest reports whether replaying a request is safe. By default
+// only HTTP-idempotent methods are retried. FRONTEND_API_GUIDE.md §3.5.2
+// documents POST /my-exams/start as idempotent for an existing uncommitted
+// session: the server returns the existing session instead of creating a new
+// one, so replaying it after a lost response cannot duplicate the session.
+// Other writes are not retried: submit rejects duplicates with 409/404 but
+// does not return the existing result, and template/bank/user creates have no
+// idempotency key or duplicate-result contract.
+func shouldRetryRequest(method, endpoint string) bool {
+	method = strings.ToUpper(method)
+	if isIdempotentMethod(method) {
+		return true
+	}
+	return method == http.MethodPost && endpoint == "/my-exams/start"
+}
+
 // backoffSleep sleeps with exponential backoff plus jitter for retry attempts.
 func backoffSleep(attempt int) {
 	base := 300 * time.Millisecond
@@ -55,7 +89,13 @@ func (c *APIClient) doRequest(method, endpoint string, reqBody, respBody interfa
 
 // doRequestWithContext performs an HTTP request with context, JSON body and returns parsed response.
 // Accepts all 2xx success status codes (200 OK, 201 Created, etc.).
-// Includes retry mechanism for transient network or server errors, tiered LRU caching, request deduplication, and streaming JSON decoding.
+// Retries transient network errors and 5xx responses only for idempotent HTTP
+// methods (GET/HEAD/OPTIONS/TRACE/PUT/DELETE) and the documented idempotent
+// POST /my-exams/start; other non-idempotent POST/PATCH requests are sent
+// exactly once to avoid duplicate writes. Response bodies are capped per
+// interface (see limits.go): oversized bodies are rejected with a clear error
+// and never cached. Also handles tiered LRU caching,
+// request deduplication, and JSON response decoding.
 //
 // 返回值刻意命名为 err：in-flight 去重的 defer 闭包依赖它（call.err = err）向并发等待者
 // 回放发起方的结果。因此所有返回路径——包括非 2xx 与 401 等直接构造错误的 return——
@@ -73,7 +113,11 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		}
 	}
 
-	cacheKey := fmt.Sprintf("%s:%s:%s", method, endpoint, string(reqBodyBytes))
+	// 缓存键含令牌身份分量（cacheIdentity）：缓存的列表是按账号归属的数据，
+	// 键中若无身份分量，账号 A 登出、账号 B 登录后，B 的请求会命中 A 的缓存
+	// 条目，或经同一 in-flight 键挂到 A 仍在途的调用上收到 A 的响应。
+	// SetToken 在身份变化时清空缓存是第二道防线（见 client.go）。
+	cacheKey := fmt.Sprintf("%s:%s:%s:%s", method, endpoint, c.cacheIdentity(), string(reqBodyBytes))
 
 	// Only small, stable list endpoints are cached. Dynamic collections (users,
 	// admins, my-exams, login-logs) and large per-item/export payloads are never
@@ -130,6 +174,14 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 	startTime := time.Now()
 	maxRetries := 3
+	// Replay safety is based on the HTTP method plus documented server semantics
+	// for specific idempotent writes (POST /my-exams/start). Mutations without
+	// a duplicate contract are sent exactly once: a transport error or 5xx may
+	// mean the server already committed the write and only the response was
+	// lost. 401 is handled separately below: it is an authentication rejection
+	// before processing, so replaying it after a token refresh is safe for any
+	// method.
+	retryableRequest := shouldRetryRequest(method, endpoint)
 	var resp *http.Response
 	// tokenRefreshed guards the 401 auto-refresh: at most one refresh replay per
 	// request, so a replay that is still rejected cannot loop forever.
@@ -163,6 +215,11 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 		resp, err = c.client.Do(req)
 		if err != nil {
+			if !retryableRequest {
+				duration := time.Since(startTime)
+				slog.Error("network error on non-idempotent request, not retrying", "endpoint", endpoint, "duration", duration, "err", err)
+				return newNetworkError(endpoint, err)
+			}
 			if attempt < maxRetries {
 				slog.Debug("network error, retrying", "endpoint", endpoint, "attempt", attempt, "maxRetries", maxRetries, "err", err)
 				backoffSleep(attempt)
@@ -176,9 +233,22 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		// Handle 401 Unauthorized token auto-refresh (at most once per request).
 		// Read the body BEFORE closing it so that a failed refresh can surface a clear
 		// auth error, instead of falling through to read an already-closed body.
+		// The body is capped like every other response so an oversized 401 payload
+		// cannot bypass the per-interface limits while being buffered for the message.
 		if resp.StatusCode == 401 && endpoint != "/auth/login" && endpoint != "/auth/refresh" {
-			errBody, _ := io.ReadAll(resp.Body)
+			limit := maxResponseBytes(method, endpoint)
+			if resp.ContentLength > limit {
+				resp.Body.Close()
+				return newResponseTooLargeError(endpoint, limit)
+			}
+			errBody, readErr := readBodyLimited(resp.Body, limit)
 			resp.Body.Close()
+			if readErr != nil {
+				if errors.Is(readErr, errBodyTooLarge) {
+					return newResponseTooLargeError(endpoint, limit)
+				}
+				return newParseError(endpoint, readErr)
+			}
 
 			storage := NewTokenStorage()
 			if tokenRefreshed {
@@ -189,16 +259,33 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				return newHTTPStatusError(endpoint, 401, string(errBody))
 			}
 
+			startVersion := atomic.LoadInt64(&c.refreshVersion)
+
+			c.refreshMu.Lock()
+			if atomic.LoadInt64(&c.refreshVersion) > startVersion {
+				c.refreshMu.Unlock()
+				tokenRefreshed = true
+				attempt--
+				continue
+			}
+
 			refreshed := false
 			if refreshToken := storage.LoadRefreshToken(); refreshToken != "" {
-				if _, refErr := c.RefreshToken(refreshToken); refErr == nil {
+				if _, refErr := c.refreshTokenLocked(refreshToken); refErr == nil {
 					// RefreshToken already persisted the rotated refresh token;
 					// persist the new access token here as well.
 					_ = storage.SaveToken(c.GetToken())
 					refreshed = true
 				}
 			}
+			c.refreshMu.Unlock()
+
 			if !refreshed {
+				if atomic.LoadInt64(&c.refreshVersion) > startVersion {
+					tokenRefreshed = true
+					attempt--
+					continue
+				}
 				_ = storage.ClearToken()
 				c.SetToken("")
 				return newHTTPStatusError(endpoint, 401, string(errBody))
@@ -207,16 +294,22 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			// Token refreshed: replay the request by re-entering the retry loop
 			// instead of issuing a one-off request here. The next attempt rebuilds
 			// the request with the new Authorization header (c.GetToken()), so the
-			// replay response flows through the same 5xx-retry, body-close and
-			// parsing paths as any other attempt — no leaked response bodies and
-			// no bypassed retry loop.
+			// replay response flows through the same body-close and parsing paths
+			// as any other attempt — no leaked response bodies. The 5xx retry
+			// remains gated by method safety below.
 			tokenRefreshed = true
 			attempt-- // the refresh replay must not consume a retry attempt
 			continue
 		}
 
-		// Retry on 5xx server errors
+		// Retry on 5xx server errors, but only for idempotent requests. A non-idempotent
+		// request that receives a 5xx may already have been applied server-side;
+		// replaying it risks duplicate writes, so return the server error as-is.
 		if resp.StatusCode >= 500 && attempt < maxRetries {
+			if !retryableRequest {
+				slog.Debug("server error on non-idempotent request, not retrying", "endpoint", endpoint, "status", resp.StatusCode, "attempt", attempt)
+				break
+			}
 			resp.Body.Close()
 			slog.Debug("server error, retrying", "endpoint", endpoint, "status", resp.StatusCode, "attempt", attempt)
 			backoffSleep(attempt)
@@ -233,8 +326,18 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		slog.Warn("HTTP request returned non-2xx status", "endpoint", endpoint, "status", resp.StatusCode, "duration", duration)
 	}
 
-	bodyBytes, err = io.ReadAll(resp.Body)
+	// Cap the body per interface before buffering it: a huge (or lying
+	// Content-Length) response must not be able to exhaust client memory. The
+	// cap applies to success and error bodies alike.
+	limit := maxResponseBytes(method, endpoint)
+	if resp.ContentLength > limit {
+		return newResponseTooLargeError(endpoint, limit)
+	}
+	bodyBytes, err = readBodyLimited(resp.Body, limit)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			return newResponseTooLargeError(endpoint, limit)
+		}
 		return newParseError(endpoint, err)
 	}
 	bodyBytes = parser.FixEncodingBytes(bodyBytes)
@@ -242,7 +345,14 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	// Accept all 2xx success codes (200 OK, 201 Created, etc.).
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if shouldCache && c.cache != nil {
-			c.cache.put(cacheKey, endpoint, bodyBytes)
+			if c.cache.maxBytes > 0 && int64(len(bodyBytes)) > c.cache.maxBytes {
+				// Never retain a single response that alone exceeds the total cache
+				// budget: inserting it would make totalSize > maxBytes. The response
+				// is still returned to the caller; it is simply refetched next time.
+				slog.Warn("response too large for cache, skipping entry", "endpoint", endpoint, "bytes", len(bodyBytes), "maxBytes", c.cache.maxBytes)
+			} else {
+				c.cache.put(cacheKey, endpoint, bodyBytes)
+			}
 		}
 		if respBody != nil {
 			decoder := json.NewDecoder(bytes.NewReader(bodyBytes))

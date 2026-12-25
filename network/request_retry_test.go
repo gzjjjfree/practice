@@ -452,3 +452,73 @@ func TestFetchBankExportRaw401RefreshReplay(t *testing.T) {
 		t.Errorf("rotated refresh token not persisted: got %q, want r2", got)
 	}
 }
+
+// 并发 401：多个请求同时收到 401，刷新令牌轮换后，后续请求不得使用已失效的旧
+// refresh token 失败并清除凭据。验证 singleflight/互斥 + 版本比较机制。
+func TestDoRequestConcurrent401Refresh(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	storageDir := filepath.Join(tmp, "practice")
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts := &TokenStorage{storageDir: storageDir}
+	if err := ts.SaveRefreshToken("r1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	refreshHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/refresh" {
+			mu.Lock()
+			refreshHits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer newtok" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":401,"msg":"unauthorized"}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	c.SetToken("oldtok")
+
+	const numRequests = 5
+	var wg sync.WaitGroup
+	errs := make([]error, numRequests)
+	for i := 0; i < numRequests; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = c.doRequest("GET", "/users", nil, nil)
+		}(i)
+	}
+	wg.Wait()
+
+	// All requests should succeed (no token clearing).
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("request %d failed: %v", i, err)
+		}
+	}
+
+	// Token should not be cleared.
+	if c.GetToken() == "" {
+		t.Error("token was cleared despite successful refresh")
+	}
+
+	// Refresh should have been called at most a few times (not once per request).
+	mu.Lock()
+	defer mu.Unlock()
+	if refreshHits > 2 {
+		t.Errorf("refresh called %d times, expected at most 2 (singleflight)", refreshHits)
+	}
+}

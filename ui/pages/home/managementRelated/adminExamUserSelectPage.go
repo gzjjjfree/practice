@@ -291,16 +291,12 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminNameRequiredErr, w)
 				return
 			}
-			if ws.durationEntry.Text == "" {
-				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminTimeFormatErrMsg, w)
+			durationMin, durationErr := parseExamDurationStrict(ws.durationEntry.Text)
+			if durationErr != "" {
+				customElements.ShowCustomInformation(core.AdminInfoText, durationErr, w)
 				return
 			}
-
-			duration, err := fmt.Sscanf(ws.durationEntry.Text, "%d", &ws.durationMin)
-			if err != nil || duration == 0 || ws.durationMin <= 0 {
-				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminDurationInvalidErr, w)
-				return
-			}
+			ws.durationMin = durationMin
 
 			startTime, err1 := time.Parse("2006-01-02 15:04", ws.startTimeLbl.Text)
 			endTime, err2 := time.Parse("2006-01-02 15:04", ws.endTimeLbl.Text)
@@ -421,7 +417,9 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 
 	summaryItems := []string{
 		"考试名称: " + examName,
-		"题目数量: " + fmt.Sprintf("%d", countSelectedQuestions(ws.selectedQIDs)),
+		// 摘要必须与实际发送的题目数一致：只统计当前题库来源中的选中项，
+		// 避免残留/混合来源计数让摘要虚高（见 countSelectedSourceQuestions）。
+		"题目数量: " + fmt.Sprintf("%d", countSelectedSourceQuestions(ws)),
 		"考试时间: " + fmt.Sprintf("%d 分钟", ws.durationMin),
 		"目标用户: " + fmt.Sprintf("%d 人", len(ws.selectedUsers)),
 	}

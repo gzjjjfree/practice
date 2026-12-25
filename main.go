@@ -40,6 +40,18 @@ func main() {
 	w := a.NewWindow("题库练习系统")
 	w.Resize(fyne.NewSize(400, 750))
 
+	// 应用退出前冲刷待执行的防抖保存：答题进度经 500ms 防抖异步落盘，若退出前
+	// 500ms 内有作答且未冲刷，这部分进度会丢失。窗口关闭（桌面端退出）时同步
+	// 等待所有待保存任务完成。
+	w.SetOnClosed(func() {
+		storagerelated.FlushPendingSaves()
+	})
+	// Android 端进程可能被直接杀死而不触发窗口关闭事件；应用进入后台时尽力冲刷一次，
+	// 作为退出前落盘的兜底。
+	a.Lifecycle().SetOnStopped(func() {
+		storagerelated.FlushPendingSaves()
+	})
+
 	state := core.NewAppState()
 	state.SetWindow(w)
 

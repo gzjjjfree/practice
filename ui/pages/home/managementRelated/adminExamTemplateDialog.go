@@ -14,7 +14,11 @@ import (
 // showTemplateDetailDialog 显示模板详情选择对话框，允许用户选择并应用模板参数。
 //
 // 功能说明：
-// 显示模板详情选择对话框，包含模板列表的单选按钮组，以及"应用模板"和"取消"按钮。用户选择模板后点击"应用模板"按钮可将模板参数应用到考试设置中。
+// 显示模板详情选择对话框，包含模板列表的单选按钮组，以及"应用模板"和"取消"按钮。
+// 选择与应用分离（H4）：radio 回调只在本地记录选中项，不写 ws；点击"应用模板"才把
+// 选中模板的参数写入 ws 并应用。Fyne v2.8.2 的 SetSelected 也会触发 OnChanged
+// （widget/radio_group.go），若回调直接写 ws，打开对话框即"应用"第一张模板，
+// 点"取消"无法回滚。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
@@ -26,36 +30,13 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 		displayNames = append(displayNames, formatTemplateInfo(ti))
 	}
 
+	// localSelectedIdx 仅记录对话框内选中的模板下标，点"应用模板"时才写入 ws（H4）。
+	localSelectedIdx := -1
 	radioGroup := widget.NewRadioGroup(displayNames, func(s string) {
-		for _, ti := range templateInfos {
+		for i, ti := range templateInfos {
 			if formatTemplateInfo(ti) == s {
-				ws.selectedTemplateID = ti.Item.TemplateID
-				item := ti.Item // 复制列表项，避免持有循环变量引用
-				ws.templateDetail = &item
-				// 规范 3.4.1：question_type_distribution 为 object|null（快照不可解析时为 nil），须判空。
-				if dist := item.QuestionTypeDistribution; dist != nil {
-					ws.typeCounts = map[string]int{
-						"单选题": dist.SingleChoice,
-						"多选题": dist.MultipleChoice,
-						"判断题": dist.TrueFalse,
-						"填空题": dist.FillBlank,
-						"问答题": dist.Essay,
-					}
-					if ws.nameEntry != nil {
-						ws.nameEntry.SetText(item.ExamName)
-					}
-					if ws.durationEntry != nil {
-						ws.durationEntry.SetText(fmt.Sprintf("%d", item.DurationMin))
-					}
-					if ws.typeEntries != nil {
-						ws.typeEntries["单选题"].SetText(fmt.Sprintf("%d", dist.SingleChoice))
-						ws.typeEntries["多选题"].SetText(fmt.Sprintf("%d", dist.MultipleChoice))
-						ws.typeEntries["判断题"].SetText(fmt.Sprintf("%d", dist.TrueFalse))
-						ws.typeEntries["填空题"].SetText(fmt.Sprintf("%d", dist.FillBlank))
-						ws.typeEntries["问答题"].SetText(fmt.Sprintf("%d", dist.Essay))
-					}
-				}
-				break
+				localSelectedIdx = i
+				return
 			}
 		}
 	})
@@ -86,9 +67,23 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 		Wrap:        fyne.TextWrapOff,     // 👈 不换行
 		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
 		OnTapped: func() {
-			if ws.selectedTemplateID > 0 && ws.templateDetail != nil {
-				applyTemplate(ws)
-				customElements.ShowCustomInformation(core.AdminSuccessText, fmt.Sprintf("已从模板【%s】快速设置考试参数", ws.templateDetail.ExamName), w)
+			// 点"应用模板"才写 ws（H4 选择/应用分离）：记录选中模板并应用其参数。
+			if localSelectedIdx >= 0 && localSelectedIdx < len(templateInfos) {
+				item := templateInfos[localSelectedIdx].Item // 复制列表项，避免持有循环变量引用
+				ws.selectedTemplateID = item.TemplateID
+				ws.templateDetail = &item
+				trimmed := applyTemplate(ws)
+				// 配额裁剪后旧选题页的卡片选中态与标题计数已过期，重建使其与 ws 同步。
+				if ws.wizard != nil && len(ws.wizard.Items) > 2 {
+					qSelectPage := buildQuestionSelectPage(ws)
+					ws.wizard.Items[2] = container.NewTabItem(ws.wizard.Items[2].Text, qSelectPage)
+					ws.wizard.Refresh()
+				}
+				msg := fmt.Sprintf("已从模板【%s】快速设置考试参数", item.ExamName)
+				if trimmed > 0 {
+					msg += fmt.Sprintf("，并按新配额取消选中 %d 道超选题目", trimmed)
+				}
+				customElements.ShowCustomInformation(core.AdminSuccessText, msg, w)
 			}
 			if dlg != nil {
 				dlg.Hide()
@@ -136,12 +131,18 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 // 将选中的模板参数（考试名称、考试时长、各题型数量）应用到考试设置页面的输入框中。
 // 题型数量来自模板列表项的 question_type_distribution（规范 3.4.1）；分布为 nil
 // （快照不可解析）时仅应用名称与时长，题型数量保持用户当前设置。
+// 分布非 nil 时，写入新配额后按新配额裁剪已选题目（trimSelectedQIDsToQuota，H4）：
+// 否则确认页只校验 >=、发送全部选中题，已选超配额题目会被原样发送，生成超出
+// 模板配额的考试。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
-func applyTemplate(ws *AdminExamCreateState) {
+//
+// 返回值：
+//   - int：因超出新配额而被取消选中的已选题目数量（分布为 nil 或未超选时为 0）。
+func applyTemplate(ws *AdminExamCreateState) int {
 	if ws.templateDetail == nil {
-		return
+		return 0
 	}
 	ws.examName = ws.templateDetail.ExamName
 	ws.durationMin = ws.templateDetail.DurationMin
@@ -167,8 +168,8 @@ func applyTemplate(ws *AdminExamCreateState) {
 
 	dist := ws.templateDetail.QuestionTypeDistribution
 	if dist == nil {
-		// 快照不可解析：无题型分布可应用，仅保留名称/时长设置。
-		return
+		// 快照不可解析：无题型分布可应用，仅保留名称/时长设置，配额与已选题不动。
+		return 0
 	}
 
 	singleCount := dist.SingleChoice
@@ -219,4 +220,8 @@ func applyTemplate(ws *AdminExamCreateState) {
 			ws.typeScores[t] = 1.0
 		}
 	}
+
+	// 配额已按模板更新：裁剪超出新配额的已选题目，防止确认页 >= 校验放行后
+	// 发送全部选中题、生成超出模板配额的考试（H4）。
+	return trimSelectedQIDsToQuota(ws)
 }

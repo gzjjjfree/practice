@@ -1,10 +1,13 @@
 package core
 
 import (
+	"encoding/json"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
@@ -171,6 +174,151 @@ func TestConvertBankQuestionKeepsAllOptionLabels(t *testing.T) {
 	}
 }
 
+// TestFreeTextAnswerRoundTrip 锁定 H1 回归：填空/问答的自由文本答案必须在
+// "解析→转换→编辑→导出→重导入" 全链路中完整存活，不得被按选项标签逐 rune
+// 拆分（"北京、上海" → ["北","京","上","海"]）或强制大写（"Paris" → "PARIS"）。
+//
+// 表示约定（单点权威，见 ConvertBankQuestion/AnswerTextForExport 注释）：
+// 填空/问答的 Answers 为单个完整文本元素（parser 把多空答案以 "、" 连接后同时
+// 写入 Answer 与 Options["A"]）；选择/判断的 Answers 为选项标签。
+func TestFreeTextAnswerRoundTrip(t *testing.T) {
+	txt := strings.Join([]string{
+		"填空题",
+		"1. 中国的首都是（ 北京 ），最大的城市是（ 上海 ）。",
+		"2. 中华人民共和国成立于（ 1949 ）年。",
+		"问答题",
+		"3. 请简述改革开放的意义。",
+		"答：推动了经济发展、提高了人民生活水平。",
+		"4. What is the capital of France?",
+		"答：Paris is the capital of France.",
+	}, "\n")
+
+	bank, err := parser.ParseBytesToBank([]byte(txt), "roundtrip.txt", "txtData_roundtrip")
+	if err != nil {
+		t.Fatalf("ParseBytesToBank failed: %v", err)
+	}
+	if len(bank.Questions) != 4 {
+		t.Fatalf("parsed %d questions, want 4", len(bank.Questions))
+	}
+
+	// 期望的完整答案文本：多空 "、" 连接、纯数字、含 "、" 的问答、英文大小写敏感。
+	wantAnswers := []string{
+		"北京、上海",
+		"1949",
+		"推动了经济发展、提高了人民生活水平。",
+		"Paris is the capital of France.",
+	}
+
+	// 1. 解析：parser 把完整答案同时写入 Answer 与 Options["A"]。
+	for i, want := range wantAnswers {
+		if got := bank.Questions[i].Answer; got != want {
+			t.Errorf("parsed question %d Answer = %q, want %q", i+1, got, want)
+		}
+		if got := bank.Questions[i].Options["A"]; got != want {
+			t.Errorf("parsed question %d Options[A] = %q, want %q", i+1, got, want)
+		}
+	}
+
+	// 2. 转换：ConvertBankQuestion 完整保留自由文本（不拆分、不改大小写）。
+	converted := make([]Question, len(bank.Questions))
+	for i, srcQ := range bank.Questions {
+		converted[i] = ConvertBankQuestion(srcQ, "roundtrip")
+		if !reflect.DeepEqual(converted[i].Answers, []string{wantAnswers[i]}) {
+			t.Errorf("ConvertBankQuestion(%s).Answers = %v, want [%q]",
+				srcQ.Type, converted[i].Answers, wantAnswers[i])
+		}
+	}
+
+	// 3. 编辑（模拟 correct.go 填空/问答编辑框：显示 = Join(Answers,"、")，
+	//    未改动保存 = 保留完整文本为单个元素）。
+	for i, q := range converted {
+		display := strings.Join(q.Answers, "、")
+		if display != wantAnswers[i] {
+			t.Errorf("editor display for question %d = %q, want %q", i+1, display, wantAnswers[i])
+		}
+		var saved []string
+		if t := strings.TrimSpace(display); t != "" {
+			saved = []string{parser.SanitizeText(t)}
+		}
+		if !reflect.DeepEqual(saved, q.Answers) {
+			t.Errorf("editor save for question %d = %v, want %v", i+1, saved, q.Answers)
+		}
+	}
+
+	// 4. 导出：QuestionToBankItem（export.ExportToJSON 与 SyncStateToDisk 共用）
+	//    必须还原原始 Answer 文本。
+	exported := &parser.BankData{
+		DisplayName: "roundtrip",
+		StorageKey:  "txtData_roundtrip",
+		Questions:   make([]parser.QuestionItem, len(converted)),
+	}
+	for i, q := range converted {
+		exported.Questions[i] = QuestionToBankItem(q, i+1)
+	}
+	for i := range exported.Questions {
+		if got := exported.Questions[i].Answer; got != wantAnswers[i] {
+			t.Errorf("exported question %d Answer = %q, want %q", i+1, got, wantAnswers[i])
+		}
+	}
+
+	// 5. 重导入：JSON 序列化往返 + ConvertBankQuestion 必须复现转换表示。
+	payload, err := json.MarshalIndent(exported, "", "  ")
+	if err != nil {
+		t.Fatalf("export marshal failed: %v", err)
+	}
+	var reimported parser.BankData
+	if err := json.Unmarshal(payload, &reimported); err != nil {
+		t.Fatalf("reimport unmarshal failed: %v", err)
+	}
+	if len(reimported.Questions) != len(converted) {
+		t.Fatalf("reimported %d questions, want %d", len(reimported.Questions), len(converted))
+	}
+	for i, srcQ := range reimported.Questions {
+		q := ConvertBankQuestion(srcQ, "roundtrip")
+		if !reflect.DeepEqual(q.Answers, converted[i].Answers) {
+			t.Errorf("reimported question %d Answers = %v, want %v", i+1, q.Answers, converted[i].Answers)
+		}
+		if q.Content != converted[i].Content {
+			t.Errorf("reimported question %d Content = %q, want %q", i+1, q.Content, converted[i].Content)
+		}
+		if q.ID != converted[i].ID {
+			t.Errorf("reimported question %d ID = %q, want %q", i+1, q.ID, converted[i].ID)
+		}
+	}
+}
+
+// TestConvertBankQuestionChoiceAnswersUnchanged 锁定选择/判断分支行为不变：
+// 答案仍按选项标签拆分归一化（全角/小写→大写、去分隔符），且
+// QuestionToBankItem 逆向拼接（无分隔符）后往返无损。
+func TestConvertBankQuestionChoiceAnswersUnchanged(t *testing.T) {
+	src := parser.QuestionItem{
+		ID:      "9",
+		Type:    "多选题",
+		Content: "multi",
+		Options: parser.OptionMap{"A": "a", "C": "c"},
+		Answer:  "ａ、Ｃ",
+	}
+	q := ConvertBankQuestion(src, "bank")
+	if want := []string{"A", "C"}; !reflect.DeepEqual(q.Answers, want) {
+		t.Errorf("Answers = %v, want %v", q.Answers, want)
+	}
+
+	item := QuestionToBankItem(q, 1)
+	if item.Answer != "AC" {
+		t.Errorf("QuestionToBankItem Answer = %q, want %q", item.Answer, "AC")
+	}
+	back := ConvertBankQuestion(item, "bank")
+	if want := []string{"A", "C"}; !reflect.DeepEqual(back.Answers, want) {
+		t.Errorf("roundtrip Answers = %v, want %v", back.Answers, want)
+	}
+
+	// 判断题/单选题：单标签答案原样保留。
+	judge := ConvertBankQuestion(parser.QuestionItem{Type: "判断题", Answer: "A"}, "bank")
+	if want := []string{"A"}; !reflect.DeepEqual(judge.Answers, want) {
+		t.Errorf("judge Answers = %v, want %v", judge.Answers, want)
+	}
+}
+
 // TestResetPracticeSession 锁定回归：切换题库时会话级状态必须完整重置。
 // 只清 PracticeRecords 会残留旧题库的 ModeRecords/ModeIndices/Title/
 // UserAnswers/Submitted，导致 SavePracticeProgress 把旧数据写进新题库的
@@ -229,6 +377,53 @@ func TestResetPracticeSession(t *testing.T) {
 	state.PracticeRecords["99"] = "X"
 	if len(state.ModeRecords) != 0 {
 		t.Errorf("PracticeRecords 仍别名到 ModeRecords，写入泄漏: %v", state.ModeRecords)
+	}
+}
+
+// TestReviewOnlyLifecycle 锁定回归：考试详情回看（只读）标记 ReviewOnly 必须在
+// 建立持久会话（SetPracticeSession）与会话拆除（ResetPracticeSession / Logout）
+// 时清除——否则回看标记泄漏进后续练习/考试会话，storageRelated 的影子文件保存
+// 会被静默跳过，造成答题进度丢失。
+func TestReviewOnlyLifecycle(t *testing.T) {
+	state := NewAppState()
+
+	state.SetReviewOnly(true)
+	if !state.IsReviewOnly() {
+		t.Fatal("expected ReviewOnly set after SetReviewOnly(true)")
+	}
+
+	// SetPracticeSession（开始/恢复考试等持久会话初始化）必须清除回看标记。
+	state.SetPracticeSession("考试会话", 0)
+	if state.IsReviewOnly() {
+		t.Error("expected SetPracticeSession to clear ReviewOnly")
+	}
+
+	// ResetPracticeSession（切换题库等拆除路径）必须清除回看标记。
+	state.SetReviewOnly(true)
+	state.ResetPracticeSession()
+	if state.IsReviewOnly() {
+		t.Error("expected ResetPracticeSession to clear ReviewOnly")
+	}
+
+	// Logout 必须清除回看标记：登出后是全新会话。
+	mockAPI := &MockAPIClient{}
+	mockToken := &MockTokenStorage{}
+	logoutState := NewAppStateWithDeps(mockAPI, mockToken)
+	logoutState.SetReviewOnly(true)
+	done := make(chan struct{})
+	logoutState.Logout(func(success bool, msg string) {
+		if !success {
+			t.Errorf("expected logout success, got msg %q", msg)
+		}
+		close(done)
+	})
+	if logoutState.IsReviewOnly() {
+		t.Error("expected Logout to clear ReviewOnly")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Logout callback not invoked")
 	}
 }
 
@@ -346,6 +541,17 @@ func TestIndexHelpersBoundaries(t *testing.T) {
 		t.Error("Index=4 时不应允许下一题")
 	}
 
+	// 公开 setter 同样收敛越界值（与 SetPracticeIndexLocked 一致）：导航弹窗
+	// 传入越界索引不得导致后续 CurrentList[Index] 访问恐慌。
+	state.SetPracticeIndex(99)
+	if state.Index != 4 {
+		t.Errorf("SetPracticeIndex(99) = %d，期望收敛到 4", state.Index)
+	}
+	state.SetPracticeIndex(-3)
+	if state.Index != 0 {
+		t.Errorf("SetPracticeIndex(-3) = %d，期望 0", state.Index)
+	}
+
 	state.SetPracticeIndexLocked(99)
 	if state.Index != 4 {
 		t.Errorf("SetPracticeIndexLocked(99) = %d，期望收敛到 4", state.Index)
@@ -407,5 +613,40 @@ func TestReplaceCurrentListConcurrentWithNavigation(t *testing.T) {
 
 	if state.Index < 0 || state.Index >= len(state.CurrentList) {
 		t.Fatalf("并发后 Index=%d 超出 CurrentList 范围 %d", state.Index, len(state.CurrentList))
+	}
+}
+
+// 回归：Logout 必须同步重置 APIClient 持有的令牌。否则客户端仍持有旧账号
+// 令牌，迟到的后台请求会继续以旧账号身份鉴权；SetToken 的身份变化同时清空
+// 响应缓存，防止新账号在 TTL 内读到旧账号缓存的列表数据。
+func TestLogoutResetsAPIClientToken(t *testing.T) {
+	mockAPI := &MockAPIClient{}
+	mockToken := &MockTokenStorage{}
+	state := NewAppStateWithDeps(mockAPI, mockToken)
+
+	mockAPI.SetToken("token-A")
+	state.Token = "token-A"
+	state.IsLoggedIn = true
+
+	done := make(chan struct{})
+	state.Logout(func(success bool, msg string) {
+		if !success {
+			t.Errorf("expected logout success, got msg %q", msg)
+		}
+		close(done)
+	})
+
+	// Logout 的同步部分必须已重置客户端令牌（缓存清理由 SetToken 联动完成）。
+	if got := state.APIClient.GetToken(); got != "" {
+		t.Errorf("expected APIClient token cleared after Logout, got %q", got)
+	}
+	if state.IsLoggedIn {
+		t.Error("expected IsLoggedIn cleared after Logout")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Logout callback not invoked")
 	}
 }

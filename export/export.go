@@ -96,27 +96,10 @@ func ExportToJSON(w fyne.Window, state *core.AppState, writer fyne.URIWriteClose
 	}
 
 	for i, q := range state.Questions {
-		optMap := make(map[string]string)
-		for _, opt := range q.Options {
-			optMap[opt.Label] = opt.Text
-		}
-
-		var ansStr string
-		if q.Type == "填空题" || q.Type == "问答题" {
-			ansStr = strings.Join(q.Answers, "、")
-		} else {
-			ansStr = strings.Join(q.Answers, "")
-		}
-
-		bankData.Questions[i] = parser.QuestionItem{
-			ID:         q.ID,
-			Type:       q.Type,
-			Content:    q.Content,
-			Answer:     ansStr,
-			Options:    optMap,
-			RawIndex:   i + 1,
-			Difficulty: q.Difficulty,
-		}
+		// 与 correct.go SyncStateToDisk 共用 core.QuestionToBankItem：
+		// 选项还原为 OptionMap、答案经 AnswerTextForExport 拼接（填空/问答
+		// 保留完整文本，选择/判断拼接选项标签），往返表示单点定义。
+		bankData.Questions[i] = core.QuestionToBankItem(q, i+1)
 	}
 
 	bytesData, err := json.MarshalIndent(bankData, "", "  ")
@@ -238,12 +221,9 @@ func ExportToExcel(w fyne.Window, state *core.AppState, writer fyne.URIWriteClos
 	for i, q := range state.Questions {
 		row := i + 3
 
-		var answersText string
-		if q.Type == "填空题" || q.Type == "问答题" {
-			answersText = strings.Join(q.Answers, "、")
-		} else {
-			answersText = strings.Join(q.Answers, "")
-		}
+		// 与 JSON 导出/落盘共用 core.AnswerTextForExport：填空/问答保留完整文本，
+		// 选择/判断拼接选项标签，拼接规则单点定义。
+		answersText := core.AnswerTextForExport(q)
 
 		f.SetCellValue(sheetName, fmt.Sprintf("A%d", row), q.Type)
 		f.SetCellValue(sheetName, fmt.Sprintf("B%d", row), q.Content)

@@ -235,9 +235,20 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 		state.ReplaceCurrentList(localQuestions)
 		// Title 与 Index 均由 ModeMu 保护；用原子 helper 一次设置，避免
 		// 绕过 helper 直接赋值或先后赋值产生不一致窗口。
+		// SetPracticeSession 会清除 ReviewOnly，回看模式必须在其后显式开启。
 		state.SetPracticeSession(exam.BankName+" - 考试详情", 0)
+		// 考试详情回看是只读会话：开启 ReviewOnly 跳过全部本地影子文件写入
+		// （答题记录/错题集/收藏集/删除记录）。回看页的切题、点选答案、收藏等
+		// 交互只影响内存展示状态；考试答案以服务端为准，不得回写本地题库影子文件。
+		state.SetReviewOnly(true)
+		// 回看页头部显示题库名（showPractice 读 CurrentFileName），故临时改写为
+		// 考试所属题库；退出时恢复原题库标识——否则 CurrentFileName 残留为考试
+		// 题库名，后续会话（题库重命名/删除等）会操作到错误题库。
+		prevFileName := state.CurrentFileName
 		state.CurrentFileName = exam.BankName
 		practiceRelated.ShowPractice(w, state, func(win fyne.Window, s *core.AppState) {
+			// 退出回看：先恢复题库标识，再返回考试列表页。
+			s.CurrentFileName = prevFileName
 			onBack()
 		})
 	})

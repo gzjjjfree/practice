@@ -1,5 +1,7 @@
 package network
 
+import "encoding/json"
+
 // ==================== 登录相关 ====================
 
 // LoginReq 登录请求体，包含用户名和密码。
@@ -259,13 +261,15 @@ type SubmitMyExamResp struct {
 // ==================== 分页响应 ====================
 
 // PaginatedResp is the standard paginated response wrapper.
+// Data 使用 json.RawMessage 保留原始字节，由各调用方经 decodePaginatedData
+// 直接解码为目标类型，避免 interface{} 二次 Marshal/Unmarshal 的开销。
 type PaginatedResp struct {
-	Code   int         `json:"code"`
-	Msg    string      `json:"msg"`
-	Data   interface{} `json:"data"`
-	Total  int         `json:"total"`
-	Limit  int         `json:"limit"`
-	Offset int         `json:"offset"`
+	Code   int             `json:"code"`
+	Msg    string          `json:"msg"`
+	Data   json.RawMessage `json:"data"`
+	Total  int             `json:"total"`
+	Limit  int             `json:"limit"`
+	Offset int             `json:"offset"`
 }
 
 // ==================== 刷新 Token 相关 ====================

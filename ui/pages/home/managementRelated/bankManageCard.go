@@ -426,15 +426,6 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 
 			if choice == storageRelated.ResolveNewAlias {
 				fileName = storageRelated.GenerateUniqueBankFileName(storageDir, humanName)
-			} else {
-				// 覆盖原有旧文件
-				err := storageRelated.OverwriteExistingBankFiles(storageDir, oldFileNames)
-				if err != nil {
-					// 弹窗前留痕：覆盖旧题库文件失败属于系统故障，必须落日志。
-					slog.Error("failed to overwrite existing bank files", "files", oldFileNames, "err", err)
-					customElements.ShowCustomInformation(core.BankManageErrorMsgType, "保存文件失败: "+err.Error(), w)
-					return
-				}
 			}
 
 			timestamp := time.Now().UnixMilli()
@@ -472,6 +463,15 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 				slog.Error("failed to write downloaded bank file", "path", filePath, "bankID", bankID, "err", err)
 				customElements.ShowCustomInformation(core.BankManageErrorMsgType, "保存文件失败", w)
 				return
+			}
+
+			// 新文件成功落盘后才删除旧文件（覆盖语义）。此前任一步（序列化/写盘）
+			// 失败时旧题库文件完整保留，杜绝"先删后写"造成的数据丢失窗口。
+			// 删除失败仅留痕：新旧文件并存，旧数据不丢失，用户可在题库列表中辨别。
+			if choice == storageRelated.ResolveOverwrite {
+				if err := storageRelated.OverwriteExistingBankFiles(storageDir, oldFileNames); err != nil {
+					slog.Error("failed to remove old bank files after overwrite", "files", oldFileNames, "err", err)
+				}
 			}
 
 			state.CurrentStorageKey = bankData.StorageKey
