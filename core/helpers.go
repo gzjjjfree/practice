@@ -790,6 +790,12 @@ func (state *AppState) RefreshToken(refreshToken string, callback func(success b
 		data, err := state.APIClient.RefreshToken(refreshToken)
 		dispatchUI(func() {
 			if err != nil {
+				// 服务端可能已轮换令牌、客户端也已更新内存 access token，
+				// 但轮换后的 refresh token 未能落盘；同步内存状态后仍向用户
+				// 报告持久化失败，避免 state.Token 与 APIClient 不一致。
+				if data != nil {
+					state.Token = data.Token
+				}
 				if state.HandleAPIError(err, "刷新Token", func(msg string) { callback(false, "", msg) }) {
 					return
 				}

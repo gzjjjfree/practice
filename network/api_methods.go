@@ -2,6 +2,7 @@ package network
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -263,7 +264,19 @@ func (c *APIClient) SubmitMyExam(examSessionID string, answers map[string]string
 // ==================== 刷新 Token ====================
 
 // refreshTokenLocked refreshes the access token using refresh token while holding refreshMu.
-func (c *APIClient) refreshTokenLocked(refreshToken string) (*RefreshData, error) {
+//
+// expectedIdentity 是调用方发起刷新时固定的登录身份代际（401 自动刷新路径固定
+// 于请求开始，公开路径固定于入口）。刷新在途期间账号若切换（登出/登录另一账号，
+// SetToken 递增代际），轮转出的新凭据属于旧账号：commitRotation 在提交前复核
+// 代际，不符即整体丢弃并返回 errIdentityChanged 哨兵。
+func (c *APIClient) refreshTokenLocked(refreshToken string, expectedIdentity int64) (*RefreshData, error) {
+	// 早期代际校验：账号若已在发起刷新前切换（公开路径的调用方可能传入旧账号
+	// 的 refresh token），直接中止，不向服务端消耗轮转（旧 refresh token 会被
+	// 服务端作废）。提交前 commitRotation 还会再校验一次（刷新在途期间切换）。
+	if _, cur := c.snapshotIdentity(); cur != expectedIdentity {
+		return nil, errIdentityChanged
+	}
+
 	req := RefreshReq{
 		RefreshToken: refreshToken,
 	}
@@ -277,29 +290,69 @@ func (c *APIClient) refreshTokenLocked(refreshToken string) (*RefreshData, error
 		return nil, newServerCodeError("/auth/refresh", resp.Code, resp.Msg)
 	}
 
-	c.SetToken(resp.Data.Token)
+	if err := c.commitRotation(&resp.Data, expectedIdentity); err != nil {
+		if errors.Is(err, errIdentityChanged) {
+			// 轮转凭据已整体丢弃（内存与存储均未更新）：不得向调用方返回已丢弃
+			// 的令牌数据——core 的刷新回调在 err != nil 时会用 data.Token 同步
+			// 内存状态（core/helpers.go），返回丢弃数据会覆盖新账号的令牌。
+			return nil, err
+		}
+		return &resp.Data, err
+	}
+	return &resp.Data, nil
+}
+
+// commitRotation 提交一次成功的 /auth/refresh 响应：更新内存令牌（同账号轮换，
+// 代际保持不变）、推进 refreshVersion、持久化轮转后的 refresh token。
+//
+// 身份代际校验（提交前）：账号若已在刷新在途期间切换，轮转出的新凭据属于旧
+// 账号——服务端已作废旧 refresh token，新凭据若被提交会覆盖新账号的内存令牌，
+// 旧 refresh token 若被持久化会覆盖新账号的存储凭据。校验失败即整体丢弃
+// （不更新内存令牌、不持久化、不推进 refreshVersion），返回 errIdentityChanged
+// 哨兵。调用方据此区分"身份已变"（不得清凭据、不得重放）与"临时故障"
+// （保留凭据待重试）。
+//
+// 同账号轮换用 setToken(accountLevel=false)：代际保持不变，同账号在途旧令牌
+// 的迟到 401 仍可按 sentVersion 基线重放（见 request.go）；令牌值变化仍会
+// 清空响应缓存（缓存键含令牌身份分量，旧条目随之不可达）。
+//
+// 残余窗口（已知、接受）：代际校验与存储写入之间账号仍可能切换——切换路径的
+// 存储写入（core 登录/登出）不持有 refreshMu/tokenMu，且公开路径的调用方可能
+// 在账号切换后才传入旧账号的 refresh token（core 加载令牌与调用 RefreshToken
+// 之间的次序竞争，属 core 层职责）。该窗口的后果限于存储中残留旧账号的
+// refresh token（下次刷新被服务端拒绝 → 重新登录），不会造成跨账号数据暴露：
+// refresh token 由服务端按会话归属校验。
+func (c *APIClient) commitRotation(data *RefreshData, expectedIdentity int64) error {
+	if _, cur := c.snapshotIdentity(); cur != expectedIdentity {
+		return errIdentityChanged
+	}
+	c.setToken(data.Token, false)
 	atomic.AddInt64(&c.refreshVersion, 1)
-	if resp.Data.RefreshToken != "" {
-		if storage := NewTokenStorage(); storage != nil {
+	if data.RefreshToken != "" {
+		if storage := c.credentials(); storage != nil {
 			// 旧 refresh token 已被服务端轮转作废：持久化失败不阻断本次刷新
-			// （内存令牌已更新），但存储中仍是已作废的旧令牌，下次刷新或重启
-			// 必然失败。必须显式留痕，不能静默吞掉。
-			if err := storage.SaveRefreshToken(resp.Data.RefreshToken); err != nil {
+			// （内存令牌已更新），但返回明确错误，自动刷新不得把该失败当成可重放成功。
+			if err := storage.SaveRefreshToken(data.RefreshToken); err != nil {
 				slog.Error("failed to persist rotated refresh token; stored token is now invalid, session will not survive next refresh or restart", "err", err)
+				return newTokenPersistenceError(err)
 			}
 		}
 	}
-	return &resp.Data, nil
+	return nil
 }
 
 // RefreshToken refreshes the access token using refresh token.
 // 规范 3.1.2：刷新接口轮换签发新的 Access Token 与 Refresh Token（旧 refresh 立即作废）,
 // 因此这里在更新内存令牌的同时持久化轮换后的 refresh_token——否则下一次 401 自动刷新
 // 会携带已作废的旧令牌而失败，用户被迫重新登录。
+//
+// 入口固定登录身份代际（在 refreshMu.Lock 之前）：等待锁期间账号若切换，
+// commitRotation 据代际丢弃轮转凭据，不会把旧账号的轮换结果提交到新账号名下。
 func (c *APIClient) RefreshToken(refreshToken string) (*RefreshData, error) {
+	_, identity := c.snapshotIdentity()
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
-	return c.refreshTokenLocked(refreshToken)
+	return c.refreshTokenLocked(refreshToken, identity)
 }
 
 // ==================== 用户管理 ====================

@@ -82,6 +82,13 @@ type inFlightCall struct {
 	err error
 }
 
+type credentialStorage interface {
+	SaveToken(token string) error
+	SaveRefreshToken(refreshToken string) error
+	LoadRefreshToken() string
+	ClearToken() error
+}
+
 // cacheMaxBytes bounds total cached response bytes (not just entry count) so large
 // bank payloads cannot grow resident memory without limit. 128 MiB headroom.
 const cacheMaxBytes = 128 << 20
@@ -89,15 +96,21 @@ const cacheMaxBytes = 128 << 20
 // APIClient holds the HTTP client and auth state.
 type APIClient struct {
 	client *http.Client
-	// tokenMu guards token against concurrent reads/writes across goroutines
-	// (login runs on a background goroutine; requests read it from caller goroutines).
-	tokenMu        sync.RWMutex
-	token          string
-	cache          *lruCache
-	inFlight       map[string]*inFlightCall
-	inFlightMu     sync.Mutex
-	refreshMu      sync.Mutex
-	refreshVersion int64
+	// tokenMu guards token and identityVersion against concurrent reads/writes
+	// across goroutines (login runs on a background goroutine; requests read
+	// them from caller goroutines).
+	tokenMu         sync.RWMutex
+	token           string
+	identityVersion int64
+	cache           *lruCache
+	inFlight        map[string]*inFlightCall
+	inFlightMu      sync.Mutex
+	refreshMu       sync.Mutex
+	refreshVersion  int64
+	// tokenStorage is the credential store used by the auto-refresh and
+	// dead-session paths. Injected for tests; nil falls back to
+	// NewTokenStorage() (see credentials).
+	tokenStorage credentialStorage
 }
 
 // NewAPIClient creates a new API client with explicit timeout, connection pool optimization, and safe transport.
@@ -129,10 +142,18 @@ func NewAPIClient() *APIClient {
 			Transport: transport,
 			Timeout:   15 * time.Second, // 15s request timeout per optimization requirement
 		},
-		token:    "",
-		cache:    newLRUCache(300, cacheMaxBytes, 90*time.Second), // LRU: 300 entries / 128 MiB / 90s TTL
-		inFlight: make(map[string]*inFlightCall),
+		token:        "",
+		cache:        newLRUCache(300, cacheMaxBytes, 90*time.Second), // LRU: 300 entries / 128 MiB / 90s TTL
+		inFlight:     make(map[string]*inFlightCall),
+		tokenStorage: NewTokenStorage(),
 	}
+}
+
+func (c *APIClient) credentials() credentialStorage {
+	if c.tokenStorage != nil {
+		return c.tokenStorage
+	}
+	return NewTokenStorage()
 }
 
 // CloseIdleConnections recycles idle connections in the HTTP transport (6.3.2).
@@ -142,26 +163,73 @@ func (c *APIClient) CloseIdleConnections() {
 	}
 }
 
-// SetToken sets the authentication token (thread-safe).
-// 令牌变化即账号身份变化（登录/登出/令牌轮换）：整体清空响应缓存，
-// 防止前一账号缓存的列表（/banks、/my-banks、/templates 等）在 TTL 内
-// 被新账号读到。缓存键中的身份分量（cacheIdentity）是第二道防线。
+// SetToken sets the authentication token as an account-level identity change
+// (登录、登出、会话恢复、死会话清除），thread-safe.
+//
+// 令牌变化即账号身份变化：在 tokenMu 内递增登录身份代际 identityVersion。
+// 在途请求在发出时固定该代际（见 doRequestWithContext）；其 401 迟到到达时
+// 若代际已变，说明账号已切换——request.go 据此停止刷新、清凭据与重放，
+// 防止旧账号的迟到 401 用新账号的 refresh token 刷新并以新账号身份重放。
+// 同账号的刷新轮换不走本方法（见 commitRotation），不推进代际。
+//
+// 令牌变化同时整体清空响应缓存，防止前一账号缓存的列表（/banks、
+// /my-banks、/templates 等）在 TTL 内被新账号读到。缓存键中的身份分量
+// （cacheIdentityOf）是第二道防线。
 func (c *APIClient) SetToken(token string) {
+	c.setToken(token, true)
+}
+
+// setToken applies a token update under tokenMu. accountLevel=true marks an
+// account-level identity change (bumps identityVersion); accountLevel=false
+// marks a same-account refresh rotation (identity generation preserved, so
+// stale 401s of the same account can still be replayed with the rotated
+// token — see request.go). Cache is cleared whenever the token value changes:
+// cache keys embed the token-derived identity component, so a changed token
+// makes older entries unreachable; clearing is the eager second line of
+// defense.
+func (c *APIClient) setToken(token string, accountLevel bool) {
 	c.tokenMu.Lock()
 	changed := c.token != token
 	c.token = token
+	if changed && accountLevel {
+		c.identityVersion++
+	}
 	c.tokenMu.Unlock()
 	if changed && c.cache != nil {
 		c.cache.clear()
 	}
 }
 
-// cacheIdentity 从当前令牌派生缓存键用的短身份分量。缓存的列表是按账号
-// 归属的数据：若键中不含身份分量，账号 A 登出、账号 B 登录后，B 对相同
-// 端点的请求会命中 A 的缓存条目——甚至经 in-flight 去重挂到 A 仍在途的
-// 调用上、直接收到 A 的响应。键中只放令牌的 SHA-256 前缀，不出现原始令牌。
-func (c *APIClient) cacheIdentity() string {
-	tok := c.GetToken()
+// snapshotIdentity atomically reads the current access token together with
+// the login identity generation, so a request can pin both from a single
+// read: the cache key and the Authorization header of one request must
+// describe the same identity, and two separate reads (one for the key, one
+// for the header) could straddle an account switch.
+func (c *APIClient) snapshotIdentity() (token string, identity int64) {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.token, c.identityVersion
+}
+
+// identityUnchanged 报告登录身份代际是否仍等于 want——即自调用方固定该代际
+// 以来没有发生账号级身份变化（登出、登录另一账号）。同账号的刷新轮换不推进
+// 代际（见 setToken/commitRotation），因此同账号的迟到 401 仍通过本检查，
+// 可按 sentVersion 基线用轮换后的令牌重放。
+//
+// 用法约定：每个破坏性凭据动作（清除内存令牌/存储凭据）与每次刷新发起之前，
+// 都应以本检查复核代际——代际已变说明当前凭据属于新账号，不得清除、不得
+// 刷新、不得重放（见 request.go 的 401 处理）。
+func (c *APIClient) identityUnchanged(want int64) bool {
+	_, cur := c.snapshotIdentity()
+	return cur == want
+}
+
+// cacheIdentityOf derives the short identity component for cache keys from a
+// pinned token. 缓存的列表是按账号归属的数据：若键中不含身份分量，账号 A
+// 登出、账号 B 登录后，B 对相同端点的请求会命中 A 的缓存条目——甚至经
+// in-flight 去重挂到 A 仍在途的调用上、直接收到 A 的响应。键中只放令牌
+// 的 SHA-256 前缀，不出现原始令牌。
+func cacheIdentityOf(tok string) string {
 	if tok == "" {
 		return "anon"
 	}

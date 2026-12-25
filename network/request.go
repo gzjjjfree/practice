@@ -113,11 +113,16 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		}
 	}
 
-	// 缓存键含令牌身份分量（cacheIdentity）：缓存的列表是按账号归属的数据，
+	// 请求开始时固定登录身份：一次原子读取同时得到令牌与身份代际。缓存键与
+	// Authorization 头由同一次读取供给（见下方发送处），杜绝"缓存键用一次读取、
+	// Authorization 另一次读取"之间账号切换导致的键/身份错位——否则请求会携带
+	// 新账号凭据发出，响应却写入旧账号的缓存键/in-flight 条目。
+	// 缓存键含令牌身份分量（cacheIdentityOf）：缓存的列表是按账号归属的数据，
 	// 键中若无身份分量，账号 A 登出、账号 B 登录后，B 的请求会命中 A 的缓存
 	// 条目，或经同一 in-flight 键挂到 A 仍在途的调用上收到 A 的响应。
 	// SetToken 在身份变化时清空缓存是第二道防线（见 client.go）。
-	cacheKey := fmt.Sprintf("%s:%s:%s:%s", method, endpoint, c.cacheIdentity(), string(reqBodyBytes))
+	sentToken, sentIdentity := c.snapshotIdentity()
+	cacheKey := fmt.Sprintf("%s:%s:%s:%s", method, endpoint, cacheIdentityOf(sentToken), string(reqBodyBytes))
 
 	// Only small, stable list endpoints are cached. Dynamic collections (users,
 	// admins, my-exams, login-logs) and large per-item/export payloads are never
@@ -189,6 +194,16 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	tokenRefreshed := false
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
+		// 每次尝试发送前重新固定身份：
+		// - 重放（401 刷新后）必须使用轮换后的新令牌，故重新读取；
+		// - 若登录身份代际自请求开始时已变化（登出/登录另一账号），原请求属于
+		//   旧账号，不得以新账号凭据发出：中止并返回 401。此时不刷新、不清
+		//   凭据、不重放——当前凭据属于新账号（见 401 处理的身份代际守卫）。
+		attemptToken, attemptIdentity := c.snapshotIdentity()
+		if attemptIdentity != sentIdentity {
+			return newHTTPStatusError(endpoint, 401, errIdentityChanged.Error())
+		}
+
 		var req *http.Request
 		if reqBodyBytes != nil {
 			req, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, bytes.NewReader(reqBodyBytes))
@@ -218,11 +233,13 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		// Public auth endpoints omit the Authorization header per FRONTEND_API_GUIDE.md
 		// 3.1.1: /auth/login and /auth/refresh are public — an empty or invalid Bearer is
 		// rejected as "invalid or expired token". All other endpoints send it（注 17.2）.
+		// 令牌取本次尝试的固定快照（attemptToken）：与缓存键同源于请求开始时的
+		// 一次读取，重放时为轮换后的新令牌；代际校验已在循环顶部完成。
 		if endpoint != "/auth/login" && endpoint != "/auth/refresh" {
-			req.Header.Set("Authorization", "Bearer "+c.GetToken())
+			req.Header.Set("Authorization", "Bearer "+attemptToken)
 		}
 
-		// 在请求发出时采样刷新版本基线（紧邻上方令牌读取）：401 处理以此对比。
+		// 在请求发出时采样刷新版本基线（紧邻上方身份快照）：401 处理以此对比。
 		// 若等到收到 401 后再采样，一次在请求在途期间完成的刷新会被折进基线，
 		// 延迟到达的过期 401 就会被当作新鲜 401 处理、触发第二次刷新；该次刷新
 		// 一旦遇到临时故障，还可能清除仍然有效的新凭据。发出时采样保证基线
@@ -266,12 +283,28 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				return newParseError(endpoint, readErr)
 			}
 
-			storage := NewTokenStorage()
+			// 身份代际守卫：请求在途期间登录身份已变化（登出、登录另一账号），
+			// 本 401 属于旧账号。此时存储中的 refresh token 与内存/磁盘凭据都已
+			// 属于新账号：刷新会以新账号的 refresh token 续期旧账号的过期请求，
+			// 清凭据会抹掉新账号的有效会话，重放会以新账号身份发出原请求。
+			// 三者一律停止，向调用方返回 401。
+			if !c.identityUnchanged(sentIdentity) {
+				return newHTTPStatusError(endpoint, 401, string(errBody))
+			}
+
+			storage := c.credentials()
 			if tokenRefreshed {
 				// The replayed request with the refreshed token was rejected again:
 				// the session is dead. Clear credentials and surface the 401.
-				_ = storage.ClearToken()
-				c.SetToken("")
+				// 清除前复核身份代际（顶部守卫到此处之间账号仍可能切换）：代际
+				// 已变时当前凭据属于新账号，不得清除。清除顺序为先递增代际
+				// （SetToken）再清存储：维持"代际递增先于凭据存储变更"的约定
+				// （见 SetToken/commitRotation），并发的 401 处理据此代际变化
+				// 中止，不会与本清除竞争存储。
+				if c.identityUnchanged(sentIdentity) {
+					c.SetToken("")
+					_ = storage.ClearToken()
+				}
 				return newHTTPStatusError(endpoint, 401, string(errBody))
 			}
 
@@ -297,9 +330,24 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 			refreshed := false
 			refreshRejected := false
+			identityChanged := false
+			var refreshPersistenceErr error
 			refreshToken := storage.LoadRefreshToken()
-			if refreshToken != "" {
-				_, refErr := c.refreshTokenLocked(refreshToken)
+			switch {
+			case refreshToken == "":
+				// 无刷新令牌：下方 !refreshed 分支清除凭据并返回 401。
+			case !c.identityUnchanged(sentIdentity):
+				// 身份代际复核（加载后、刷新前）：守卫到此处之间账号仍可能切换
+				// （refreshMu 等待可能被其他协程的刷新占住），存储 I/O 期间也可能
+				// 已切换——加载到的或是新账号的 refresh token。不变量："登录身份
+				// 代际递增先于凭据存储变更"（见 SetToken/commitRotation 与 core
+				// 登录/登出流程）：代际未变则存储写入尚未发生，加载到的必是本请求
+				// 所属账号的 refresh token。代际已变则不得发起刷新——否则会消耗
+				// 新账号的 refresh token（服务端轮转作废旧值），提交被丢弃后新
+				// 账号无法再刷新。
+				identityChanged = true
+			default:
+				_, refErr := c.refreshTokenLocked(refreshToken, sentIdentity)
 				switch {
 				case refErr == nil:
 					// refreshTokenLocked already persisted the rotated refresh token;
@@ -308,11 +356,17 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 						slog.Error("failed to persist refreshed access token after auto-refresh", "err", err)
 					}
 					refreshed = true
+				case errors.Is(refErr, errIdentityChanged):
+					// 刷新在途期间账号已切换：commitRotation 已丢弃轮转凭据。
+					// 不重放、不清除——当前凭据属于新账号。
+					identityChanged = true
 				case isRefreshTokenRejected(refErr):
 					// 服务器明确拒绝 refresh token（规范 3.1.2：401 "invalid
 					// refresh token"；S1：改密码作废后刷新同样 401）。会话不可
 					// 续期，下方清除凭据。
 					refreshRejected = true
+				case isTokenPersistenceError(refErr):
+					refreshPersistenceErr = refErr
 				default:
 					// 临时故障（网络错误、超时、5xx、429 限流、响应体无法解析）：
 					// 不能据此判定凭据失效。保留凭据，后续请求可重试刷新；此处
@@ -321,6 +375,16 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				}
 			}
 			c.refreshMu.Unlock()
+
+			// 身份已变：刷新未执行或轮转凭据已丢弃。当前凭据属于新账号，
+			// 不清除、不重放，向调用方返回原 401。
+			if identityChanged {
+				return newHTTPStatusError(endpoint, 401, string(errBody))
+			}
+
+			if refreshPersistenceErr != nil {
+				return refreshPersistenceErr
+			}
 
 			if !refreshed {
 				// 持锁期间其他协程可能已完成刷新（本协程的刷新尝试失败，但版本
@@ -333,9 +397,13 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				// 仅在 refresh token 被明确拒绝、或根本不存在刷新令牌时清除凭据：
 				// 两种情况下会话都不可续期，且 access token 刚被服务器以 401 拒绝
 				// ——它不是有效凭据。临时故障不清除（见上方 default 分支）。
-				if refreshRejected || refreshToken == "" {
-					_ = storage.ClearToken()
+				// 清除前复核身份代际：刷新失败（含被拒绝）可能发生在账号切换之后
+				// ——"被拒绝"或是旧会话被服务端作废的结果，此时清除的会是新账号
+				// 的有效凭据。清除顺序为先递增代际（SetToken）再清存储（约定见
+				// commitRotation）。
+				if (refreshRejected || refreshToken == "") && c.identityUnchanged(sentIdentity) {
 					c.SetToken("")
+					_ = storage.ClearToken()
 				}
 				return newHTTPStatusError(endpoint, 401, string(errBody))
 			}

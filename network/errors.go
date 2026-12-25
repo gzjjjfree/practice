@@ -6,12 +6,21 @@ import (
 	"net/http"
 )
 
-// Kind values classify server business errors for programmatic handling
+// Kind values classify API errors for programmatic handling
 // (callers should switch on Kind rather than matching human-readable Message text).
 const (
 	// KindExamTimeout marks the server error "exam has timeout" (考试已超时).
-	KindExamTimeout = "exam_timeout"
+	KindExamTimeout       = "exam_timeout"
+	KindTokenPersistence  = "token_persistence"
 )
+
+// errIdentityChanged 是登录身份代际哨兵错误：刷新提交时代际校验失败
+// （账号已在刷新在途期间登出并登录另一账号），轮转出的新凭据属于旧账号、
+// 已被丢弃（见 commitRotation）。调用方据此把"身份已变"与"临时故障"区分
+// 开：前者不得清凭据、不得重放（当前凭据属于新账号），后者保留凭据待重试。
+// 刻意不是 *APIError：isRefreshTokenRejected 只认 401/403，本哨兵若被误判为
+// 服务器拒绝刷新令牌，会错误清除新账号的有效凭据。
+var errIdentityChanged = errors.New("login identity changed during request")
 
 // APIError 统一的 API 错误类型。
 //
@@ -42,7 +51,7 @@ type APIError struct {
 	Retryable bool
 	// Endpoint 是触发错误的请求路径，便于日志定位。
 	Endpoint string
-	// Kind 用于程序化判别服务器业务错误的类别（见 Kind* 常量）；为空表示未分类。
+	// Kind 用于程序化判别错误类别（见 Kind* 常量）；为空表示未分类。
 	Kind string
 }
 
@@ -129,6 +138,21 @@ func newParseError(action string, err error) *APIError {
 		Message:   err.Error(),
 		Retryable: false,
 	}
+}
+
+func newTokenPersistenceError(err error) *APIError {
+	return &APIError{
+		Action:    "refresh token",
+		Message:   fmt.Sprintf("failed to persist rotated refresh token: %v", err),
+		Retryable: false,
+		Kind:      KindTokenPersistence,
+		Endpoint:  "/auth/refresh",
+	}
+}
+
+func isTokenPersistenceError(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Kind == KindTokenPersistence
 }
 
 // isRefreshTokenRejected 判定刷新失败是否为服务器对 refresh token 的明确拒绝。

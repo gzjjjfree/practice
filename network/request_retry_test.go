@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,9 +24,10 @@ func newTestClient(t *testing.T, srvURL string) *APIClient {
 	t.Cleanup(func() { BaseURL = old })
 
 	return &APIClient{
-		client:   &http.Client{},
-		cache:    newLRUCache(10, cacheMaxBytes, time.Minute),
-		inFlight: make(map[string]*inFlightCall),
+		client:       &http.Client{},
+		cache:        newLRUCache(10, cacheMaxBytes, time.Minute),
+		inFlight:     make(map[string]*inFlightCall),
+		tokenStorage: NewTokenStorage(),
 	}
 }
 
@@ -150,22 +152,12 @@ func TestDoRequest401RefreshReplay(t *testing.T) {
 	}
 }
 
-// 401 自动刷新中轮换令牌持久化失败时：当前请求仍用新令牌重放成功（内存会话
-// 可用），但持久化失败必须显式留痕——存储中仍是已作废的旧令牌，会话无法延续
-// 到下次刷新/重启，静默吞掉会让用户面对无法解释的后续失效。
-func TestDoRequest401RefreshPersistFailureLogged(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("chmod-based write failure requires a non-root user")
-	}
-	tmp := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", tmp) // NewTokenStorage fallback root: $XDG_CONFIG_HOME/practice
-	storageDir := filepath.Join(tmp, "practice")
-	if err := os.MkdirAll(storageDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ts := &TokenStorage{storageDir: storageDir}
-	if err := ts.SaveRefreshToken("r1"); err != nil {
-		t.Fatal(err)
+// 401 自动刷新中轮换令牌持久化失败时，当前请求必须返回明确错误且不得重放；
+// 服务端已作废磁盘中的旧令牌，不能把本次刷新作为成功会话继续使用。
+func TestDoRequest401RefreshPersistFailureReturnsErrorWithoutReplay(t *testing.T) {
+	storage := &requestCredentialStorage{
+		refresh:        "r1",
+		saveRefreshErr: errors.New("disk full"),
 	}
 
 	// 捕获默认 logger 输出，验证持久化失败被显式记录。
@@ -174,21 +166,14 @@ func TestDoRequest401RefreshPersistFailureLogged(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(oldLogger) })
 
-	// 令牌文件只读：读取（LoadRefreshToken）仍可用，写入（SaveRefreshToken/
-	// SaveToken 覆盖已有文件）失败。注意必须 chmod 文件本身——os.WriteFile
-	// 覆盖已存在文件只需文件可写，目录权限位不起作用。
-	tokenFile := filepath.Join(storageDir, tokenFileName)
-	if err := os.Chmod(tokenFile, 0o444); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(tokenFile, 0o600) })
-
+	var requestHits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/auth/refresh" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
 			return
 		}
+		atomic.AddInt32(&requestHits, 1)
 		if r.Header.Get("Authorization") == "Bearer newtok" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
@@ -200,25 +185,60 @@ func TestDoRequest401RefreshPersistFailureLogged(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(t, srv.URL)
+	c.tokenStorage = storage
 	c.SetToken("oldtok")
-	if err := c.doRequest("GET", "/users", nil, nil); err != nil {
-		t.Fatalf("expected replay with refreshed token to succeed despite persist failure, got %v", err)
+	err := c.doRequest("GET", "/users", nil, nil)
+	if err == nil {
+		t.Fatal("expected refresh-token persistence error")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Kind != KindTokenPersistence {
+		t.Fatalf("expected token persistence APIError, got %T: %v", err, err)
+	}
+	if !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("error should include persistence cause, got %v", err)
+	}
+	if hits := atomic.LoadInt32(&requestHits); hits != 1 {
+		t.Errorf("original request must not be replayed after persistence failure, got %d requests", hits)
 	}
 	if c.GetToken() != "newtok" {
 		t.Errorf("expected in-memory token refreshed to newtok, got %q", c.GetToken())
 	}
-	// 写盘失败：存储中仍是已作废的旧令牌 r1。
-	if got := ts.LoadRefreshToken(); got != "r1" {
+	if got := storage.LoadRefreshToken(); got != "r1" {
 		t.Errorf("expected stored refresh token unchanged (r1), got %q", got)
 	}
-	// 持久化失败必须显式留痕（轮换 refresh token 与 access token 两处）。
-	logged := logBuf.String()
-	if !strings.Contains(logged, "failed to persist rotated refresh token") {
-		t.Errorf("expected rotated refresh token persist failure to be logged, got: %s", logged)
+	if !strings.Contains(logBuf.String(), "failed to persist rotated refresh token") {
+		t.Errorf("expected rotated refresh token persist failure to be logged, got: %s", logBuf.String())
 	}
-	if !strings.Contains(logged, "failed to persist refreshed access token") {
-		t.Errorf("expected access token persist failure to be logged, got: %s", logged)
+}
+
+type requestCredentialStorage struct {
+	token          string
+	refresh        string
+	saveRefreshErr error
+}
+
+func (s *requestCredentialStorage) SaveToken(token string) error {
+	s.token = token
+	return nil
+}
+
+func (s *requestCredentialStorage) SaveRefreshToken(refreshToken string) error {
+	if s.saveRefreshErr != nil {
+		return s.saveRefreshErr
 	}
+	s.refresh = refreshToken
+	return nil
+}
+
+func (s *requestCredentialStorage) LoadRefreshToken() string {
+	return s.refresh
+}
+
+func (s *requestCredentialStorage) ClearToken() error {
+	s.token = ""
+	s.refresh = ""
+	return nil
 }
 
 func TestDoRequest401NoRefreshFails(t *testing.T) {
