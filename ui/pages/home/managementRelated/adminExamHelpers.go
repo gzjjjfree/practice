@@ -375,7 +375,7 @@ func ShowAdminExamCreate(w fyne.Window, state *core.AppState, backToHome func())
 		buildSourcePage(ws, w, state),
 		buildExamParamsPage(ws, w, state),
 		buildQuestionSelectPage(ws),
-		buildUserSelectPage(ws, state),
+		buildUserSelectPage(ws, w, state),
 		buildConfirmPage(ws, w, state),
 		buildTemplateListPage(ws, w, state),
 	}

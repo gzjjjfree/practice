@@ -24,11 +24,12 @@ import (
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
+//   - w: fyne.Window，当前窗口对象，用于显示对话框。
 //   - state: *core.AppState，全局应用状态对象。
 //
 // 返回值：
 //   - fyne.CanvasObject：目标用户选择页面的UI容器对象。
-func buildUserSelectPage(ws *AdminExamCreateState, state *core.AppState) fyne.CanvasObject {
+func buildUserSelectPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppState) fyne.CanvasObject {
 	if !checkIfQuestionsSelectedFull(ws) {
 		noData := canvas.NewText(core.AdminNoQuestionsSelectedMsg, core.HexColor(core.TextMutedColor))
 		noData.Alignment = fyne.TextAlignCenter
@@ -53,7 +54,7 @@ func buildUserSelectPage(ws *AdminExamCreateState, state *core.AppState) fyne.Ca
 	// 定义刷新函数
 	refreshUserPage := func() {
 		if ws.wizard != nil && len(ws.wizard.Items) > 3 {
-			userPage := buildUserSelectPage(ws, state)
+			userPage := buildUserSelectPage(ws, w, state)
 			ws.wizard.Items[3] = container.NewTabItem(ws.wizard.Items[3].Text, userPage)
 			ws.wizard.Refresh()
 		}
@@ -73,7 +74,7 @@ func buildUserSelectPage(ws *AdminExamCreateState, state *core.AppState) fyne.Ca
 		ws.userVBox.Objects = nil
 
 		if !success {
-			customElements.ShowCustomInformation(core.AdminErrorText, msg, nil)
+			customElements.ShowCustomInformation(core.AdminErrorText, msg, w)
 			ws.userVBox.Refresh()
 			return
 		}
@@ -287,17 +288,17 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 				return
 			}
 			if ws.nameEntry.Text == "" {
-				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminNameRequiredErr, nil)
+				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminNameRequiredErr, w)
 				return
 			}
 			if ws.durationEntry.Text == "" {
-				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminTimeFormatErrMsg, nil)
+				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminTimeFormatErrMsg, w)
 				return
 			}
 
 			duration, err := fmt.Sscanf(ws.durationEntry.Text, "%d", &ws.durationMin)
 			if err != nil || duration == 0 || ws.durationMin <= 0 {
-				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminDurationInvalidErr, nil)
+				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminDurationInvalidErr, w)
 				return
 			}
 
@@ -314,7 +315,7 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 			}
 
 			if len(ws.selectedUsers) == 0 {
-				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminUsersNotSetdMsg, nil)
+				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminUsersNotSetdMsg, w)
 				return
 			}
 

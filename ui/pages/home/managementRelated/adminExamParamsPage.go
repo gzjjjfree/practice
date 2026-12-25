@@ -308,7 +308,7 @@ func buildExamParamsPage(ws *AdminExamCreateState, w fyne.Window, state *core.Ap
 				ws.wizard.Refresh()
 			}
 			if ws.wizard != nil && len(ws.wizard.Items) > 3 {
-				userPage := buildUserSelectPage(ws, state)
+				userPage := buildUserSelectPage(ws, w, state)
 				ws.wizard.Items[3] = container.NewTabItem(ws.wizard.Items[3].Text, userPage)
 				ws.wizard.Refresh()
 			}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"image/color"
@@ -25,6 +26,31 @@ func emptyCell() *canvas.Rectangle {
 	r.StrokeColor = color.Transparent           // No border
 	r.Refresh()                                 // Ensure it renders correctly
 	return r
+}
+
+var (
+	fallbackWinMu sync.Mutex
+	fallbackWin   fyne.Window
+)
+
+// fallbackWindow 返回一个共享的隐藏窗口，作为调用方传入 nil parent 时的对话框宿主。
+// Fyne 的对话框本质是挂在父窗口画布上的模态弹层（NewModalPopUp 会解引用 parent.Canvas()），
+// parent 为 nil 会直接 panic，因此必须提供一个窗口。此窗口懒创建且全局复用同一实例，
+// 避免每次调用都 app.NewWindow("") 导致窗口泄漏。
+// 返回 nil 表示当前不存在 app 上下文，调用方应放弃显示对话框。
+func fallbackWindow() fyne.Window {
+	fallbackWinMu.Lock()
+	defer fallbackWinMu.Unlock()
+	if fallbackWin == nil {
+		app := fyne.CurrentApp()
+		if app == nil {
+			return nil
+		}
+		win := app.NewWindow("")
+		win.Hide()
+		fallbackWin = win
+	}
+	return fallbackWin
 }
 
 // ShowCustomConfirm 显示一个自定义的确认对话框，替代原生 dialog.ShowConfirm。
@@ -125,18 +151,15 @@ func ShowCustomConfirm(title string, confirm string, dismiss string, content fyn
 	if parent != nil {
 		d = dialog.NewCustomWithoutButtons(title, styledContent, parent)
 		d.Show()
-	} else {
-		app := fyne.CurrentApp()
-		if app != nil {
-			win := app.NewWindow("")
-			win.Hide()
-			d = dialog.NewCustomWithoutButtons(title, styledContent, win)
-			d.Show()
-			return
-		}
-		d = dialog.NewCustomWithoutButtons(title, styledContent, nil)
-		d.Show()
+		return
 	}
+	// parent 为 nil：复用共享隐藏窗口兜底（懒创建一次），避免每次调用泄漏新窗口。
+	win := fallbackWindow()
+	if win == nil {
+		return
+	}
+	d = dialog.NewCustomWithoutButtons(title, styledContent, win)
+	d.Show()
 }
 
 // ShowCustomInformation 显示一个自定义的信息提示对话框，替代原生 dialog.ShowInformation。
@@ -190,21 +213,16 @@ func ShowCustomInformation(title, message string, parent fyne.Window) {
 	if parent != nil {
 		d = dialog.NewCustomWithoutButtons(title, styledContent, parent)
 		d.Show()
-	} else {
-		// When parent is nil, create a dialog without parent
-		// Use a hidden top-level window as parent to avoid nil pointer in createBeforeShowHook
-		app := fyne.CurrentApp()
-		if app != nil {
-			win := app.NewWindow("")
-			win.Hide()
-			d = dialog.NewCustomWithoutButtons(title, styledContent, win)
-			d.Show()
-			return
-		}
-		// Fallback: show without any window context
-		d = dialog.NewCustomWithoutButtons(title, styledContent, nil)
-		d.Show()
+		return
 	}
+	// parent 为 nil：复用共享隐藏窗口兜底（懒创建一次），避免每次调用泄漏新窗口。
+	// 注意：隐藏窗口上的弹层对用户不可见，调用方应尽量传入真实窗口。
+	win := fallbackWindow()
+	if win == nil {
+		return
+	}
+	d = dialog.NewCustomWithoutButtons(title, styledContent, win)
+	d.Show()
 }
 
 // NewCenterRichText 创建一个居中对齐、字号较大且支持自动换行的富文本消息组件
@@ -599,18 +617,15 @@ func ShowTimePickerDialog(parent fyne.Window, defaultTime time.Time, onConfirm f
 	if parent != nil {
 		d = dialog.NewCustomWithoutButtons("选择时间", styledContent, parent)
 		d.Show()
-	} else {
-		app := fyne.CurrentApp()
-		if app != nil {
-			win := app.NewWindow("")
-			win.Hide()
-			d = dialog.NewCustomWithoutButtons("选择时间", styledContent, win)
-			d.Show()
-			return
-		}
-		d = dialog.NewCustomWithoutButtons("选择时间", styledContent, nil)
-		d.Show()
+		return
 	}
+	// parent 为 nil：复用共享隐藏窗口兜底（懒创建一次），避免每次调用泄漏新窗口。
+	win := fallbackWindow()
+	if win == nil {
+		return
+	}
+	d = dialog.NewCustomWithoutButtons("选择时间", styledContent, win)
+	d.Show()
 }
 
 // TimeResultToString 将 TimePickerResult 转换为 "2006-01-02 15:04" 格式的时间字符串
@@ -647,18 +662,15 @@ func ShowCustomLoading(title, message string, parent fyne.Window) dialog.Dialog 
 	if parent != nil {
 		d = dialog.NewCustomWithoutButtons(title, styledContent, parent)
 		d.Show()
-	} else {
-		app := fyne.CurrentApp()
-		if app != nil {
-			win := app.NewWindow("")
-			win.Hide()
-			d = dialog.NewCustomWithoutButtons(title, styledContent, win)
-			d.Show()
-			return d
-		}
-		d = dialog.NewCustomWithoutButtons(title, styledContent, nil)
-		d.Show()
+		return d
 	}
+	// parent 为 nil：复用共享隐藏窗口兜底（懒创建一次），避免每次调用泄漏新窗口。
+	win := fallbackWindow()
+	if win == nil {
+		return nil
+	}
+	d = dialog.NewCustomWithoutButtons(title, styledContent, win)
+	d.Show()
 	return d
 }
 
@@ -739,16 +751,13 @@ func ShowErrorWithRetry(title, message string, onRetry func(), parent fyne.Windo
 	if parent != nil {
 		d = dialog.NewCustomWithoutButtons(title, styledContent, parent)
 		d.Show()
-	} else {
-		app := fyne.CurrentApp()
-		if app != nil {
-			win := app.NewWindow("")
-			win.Hide()
-			d = dialog.NewCustomWithoutButtons(title, styledContent, win)
-			d.Show()
-			return
-		}
-		d = dialog.NewCustomWithoutButtons(title, styledContent, nil)
-		d.Show()
+		return
 	}
+	// parent 为 nil：复用共享隐藏窗口兜底（懒创建一次），避免每次调用泄漏新窗口。
+	win := fallbackWindow()
+	if win == nil {
+		return
+	}
+	d = dialog.NewCustomWithoutButtons(title, styledContent, win)
+	d.Show()
 }
