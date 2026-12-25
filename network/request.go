@@ -18,7 +18,7 @@ import (
 // cacheableGet reports whether a GET endpoint is small, stable list data safe to
 // cache. Dynamic collections (users/admins/my-exams/login-logs) and large per-item
 // or export payloads are deliberately excluded: stale admin lists mislead operators
-// and 50 MB banks blow resident memory.
+// and multi-MiB bank exports blow resident memory.
 func cacheableGet(method, endpoint string) bool {
 	if method != "GET" {
 		return false
@@ -121,7 +121,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 
 	// Only small, stable list endpoints are cached. Dynamic collections (users,
 	// admins, my-exams, login-logs) and large per-item/export payloads are never
-	// cached: stale admin lists mislead operators and 50 MB banks blow memory.
+	// cached: stale admin lists mislead operators and multi-MiB bank exports blow memory.
 	shouldCache := cacheableGet(method, endpoint)
 
 	if shouldCache {

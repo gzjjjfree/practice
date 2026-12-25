@@ -187,6 +187,11 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 				}
 			}
 
+			// 更新分页栏前将页码收敛到有效范围：总数归零（如从非首页删除最后一条数据）
+			// 或页码越界时回退到有效页，避免分页提示显示"第 X/Y 页"中 X > Y 的错误页数，
+			// 也避免 currentUserPage 停留在越界页码导致后续翻页继续出错。
+			page = clampPaginationPage(page, total, core.PaginationPageSize)
+
 			currentUserPage = page
 			userPagination.update(currentUserPage, totalPages, total)
 
@@ -726,6 +731,11 @@ func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 				}
 			}
 
+			// 更新分页栏前将页码收敛到有效范围：总数归零（如从非首页移除最后一名管理员）
+			// 或页码越界时回退到有效页，避免分页提示显示"第 X/Y 页"中 X > Y 的错误页数，
+			// 也避免 currentAdminPage 停留在越界页码导致后续翻页继续出错。
+			page = clampPaginationPage(page, total, core.PaginationPageSize)
+
 			currentAdminPage = page
 			adminPagination.update(currentAdminPage, totalPages, total)
 
@@ -809,6 +819,31 @@ func buildAdminCard(admin *network.UserItem, state *core.AppState) fyne.CanvasOb
 	)
 
 	return customElements.CreateCard(cardContent)
+}
+
+// clampPaginationPage 将页码收敛到有效范围 [0, maxPage]：
+//   - total <= 0（总数归零，如删除最后一条数据）时只有一页，页码收敛为 0；
+//   - page 超过最后一页时收敛为 maxPage；
+//   - 负数页码收敛为 0。
+//
+// 在更新分页栏前调用，避免分页提示显示"第 X/Y 页"中 X > Y 的错误页数，
+// 也避免页码状态停留在越界值导致后续翻页继续出错。pageSize 为每页条数
+// （core.PaginationPageSize）。
+func clampPaginationPage(page, total, pageSize int) int {
+	if page < 0 {
+		return 0
+	}
+	if total <= 0 {
+		return 0
+	}
+	if pageSize <= 0 {
+		pageSize = 1
+	}
+	maxPage := (total - 1) / pageSize
+	if page > maxPage {
+		return maxPage
+	}
+	return page
 }
 
 // paginationBar 用户/管理员列表共用的分页控制条：上一页按钮、页信息文本

@@ -100,7 +100,7 @@ func TestDoRequestRejectsOversizedListResponse(t *testing.T) {
 
 // 大接口（/banks/{id}/export）允许超过列表接口上限的响应，只要未超过该接口自己的上限。
 func TestDoRequestAllowsLargeExportWithinInterfaceLimit(t *testing.T) {
-	padding := 9 << 20 // > maxResponseList, far below maxResponseBankExport
+	padding := 9 << 20 // > maxResponseList (8 MiB), below maxResponseBankExport (10 MiB)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := `{"code":0,"msg":"success","data":"` + strings.Repeat("a", padding) + `"}`
 		_, _ = w.Write([]byte(body))

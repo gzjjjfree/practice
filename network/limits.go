@@ -18,17 +18,20 @@ import (
 //     100 rows; 8 MiB leaves large headroom for wide rows).
 //   - maxResponseTemplateExport: /templates/export with up to 10000 result rows.
 //   - maxResponseBankExport: /banks/{id}/export, the full question set of a
-//     bank; never cached (see cacheableGet).
+//     bank; never cached (see cacheableGet). Sized to the largest real bank
+//     (10 MiB): the body is buffered in full before JSON decoding, so a loose
+//     cap would spike the mobile memory peak well past the response size.
 //   - maxResponseExam: /my-exams/start, /my-exams/submit and
-//     /my-exams/result/{id}, which carry every question/result of an exam.
+//     /my-exams/result/{id}, which carry every question/result of an exam;
+//     same 10 MiB bound and rationale as the bank export.
 //   - maxResponseDefault: any other endpoint (mutations and small lookups).
 const (
-	maxResponseAuth           int64 = 1 << 20   // 1 MiB
-	maxResponseList           int64 = 8 << 20   // 8 MiB
-	maxResponseTemplateExport int64 = 64 << 20  // 64 MiB
-	maxResponseBankExport     int64 = 256 << 20 // 256 MiB
-	maxResponseExam           int64 = 256 << 20 // 256 MiB
-	maxResponseDefault        int64 = 16 << 20  // 16 MiB
+	maxResponseAuth           int64 = 1 << 20  // 1 MiB
+	maxResponseList           int64 = 8 << 20  // 8 MiB
+	maxResponseTemplateExport int64 = 64 << 20 // 64 MiB
+	maxResponseBankExport     int64 = 10 << 20 // 10 MiB
+	maxResponseExam           int64 = 10 << 20 // 10 MiB
+	maxResponseDefault        int64 = 16 << 20 // 16 MiB
 )
 
 // maxResponseBytes returns the maximum accepted response body size for an
