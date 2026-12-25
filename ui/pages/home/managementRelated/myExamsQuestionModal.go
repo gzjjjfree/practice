@@ -9,9 +9,9 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"github.com/gzjjjfree/practice/parser"
 	"github.com/gzjjjfree/practice/ui/pages/home/practiceRelated"
 	"log/slog"
-	"strings"
 )
 
 // ShowExamQuestionModal 显示考试题目导航弹窗，以网格形式展示所有题目并标记答题状态（已答/未答/当前）。
@@ -197,7 +197,8 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 }
 
 // applyExamReviewSession 将考试详情回看（只读）会话写入 state：清空当前答题记录、
-// 把服务端题目转换为本地格式、回填用户作答、替换 CurrentList、建立只读会话标记
+// 把服务端题目转换为本地格式（选项/答案归一化统一委托 core.ConvertBankQuestion，
+// 与练习路径同一权威表示）、回填用户作答、替换 CurrentList、建立只读会话标记
 // ReviewOnly，并临时把 CurrentFileName 改写为考试所属题库名（回看页头部显示题库名）。
 // 返回进入回看前的 CurrentFileName，供退出时恢复（见 exitExamReviewSession）。
 func applyExamReviewSession(state *core.AppState, exam *network.MyExamItem, result *network.ExamDetailResult) string {
@@ -208,35 +209,23 @@ func applyExamReviewSession(state *core.AppState, exam *network.MyExamItem, resu
 	state.PracticeRecordsMu.Unlock()
 	state.ModeMu.Unlock()
 	for i, item := range result.Items {
-		var convertedOpts []core.Option
-		for _, k := range core.OptionLabels {
-			if text, ok := item.Options[k]; ok && text != "" {
-				convertedOpts = append(convertedOpts, core.Option{Label: k, Text: text})
-			}
-		}
-		if len(convertedOpts) == 0 {
-			for label, text := range item.Options {
-				convertedOpts = append(convertedOpts, core.Option{Label: label, Text: text})
-			}
-		}
-		var answers []string
-		cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(item.CorrectAnswer)
-		for _, char := range cleanAns {
-			answers = append(answers, string(char))
-		}
-		if len(answers) == 0 && item.CorrectAnswer != "" {
-			answers = append(answers, item.CorrectAnswer)
-		}
-		localQuestions[i] = core.Question{
+		// 选项/答案归一化统一委托 core.ConvertBankQuestion（与练习路径
+		// SyncQuestionsToState 同一权威实现），禁止在此重复实现转换逻辑：
+		// 旧实现对所有题型去分隔符/空格后逐 rune 拆分，会把填空/问答自由文本
+		// （如 "北京、上海"）损坏成单字列表，并破坏答案中的空格与分隔符。
+		// 统一约定：填空/问答完整文本保留为单个元素；选择/判断按选项标签
+		// 切分并归一化（全角/小写→大写），仅收录非空 A–L 选项。
+		converted := core.ConvertBankQuestion(parser.QuestionItem{
 			ID: item.QuestionID,
 			// 规范 3.5.5：question_type 为线格式（英文），规范化为中文 UI 题型
 			// （幂等，兼容历史中文数据），确保 ShowPractice 题型分支正确匹配。
 			Type:    uiQuestionType(item.QuestionType),
 			Content: item.Content,
-			Options: convertedOpts,
-			Answers: answers,
-			Score:   1.0,
-		}
+			Answer:  item.CorrectAnswer,
+			Options: parser.OptionMap(item.Options),
+		}, exam.BankName)
+		converted.Score = 1.0
+		localQuestions[i] = converted
 		if item.UserAnswer != "" && item.UserAnswer != "null" {
 			state.PracticeRecordsMu.Lock()
 			state.PracticeRecords[item.QuestionID] = item.UserAnswer
