@@ -2,9 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"strings"
-	"time"
-	"image/color"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -15,13 +12,16 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"image/color"
+	"log/slog"
+	"strings"
+	"time"
 )
 
 // examAnswersSaveDebounce 是考试草稿答案（save-answers）的防抖间隔。
 // 规范 3.5.4a 建议作答过程中定期调用（如每题切换或每 30 秒）；
 // 此处按答案变更防抖 2 秒聚合写入，兼顾及时性与请求量。
 const examAnswersSaveDebounce = 2 * time.Second
-
 
 // renderMyExamPage 渲染考试题目页面。
 //
@@ -84,56 +84,64 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 
 	var refreshExamUI func() // 刷新考试 UI 的闭包函数
 	refreshExamUI = func() {
-		if state.Index < 0 || state.Index >= len(state.CurrentList) {
+		currentIdx := state.GetPracticeIndex()
+		if currentIdx < 0 || currentIdx >= len(state.CurrentList) {
 			return
 		}
-		q := state.CurrentList[state.Index]
+		q := state.CurrentList[currentIdx]
 
 		// 返回按钮
 		// backBtn: 返回按钮，标识符为 core.AdminBackBtnText。
 		// 功能与业务用途：点击该按钮可退出当前考试页面返回考试列表；退出前立即落盘草稿答案（save-answers），
 		// 配合 resume 接口实现断线续答。
-		backBtn := customElements.CreateButton(
-			core.AdminBackBtnText,
-			core.BackBtnWidth, core.BackBtnHeight,
-			core.HexColor(core.TextPrimaryColor),
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BorderLightColor),
-			core.StrokeMedium, core.FontSizeBody,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		backBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.AdminBackBtnText,
+			Width:       core.BackBtnWidth,
+			Height:      core.BackBtnHeight,
+			TextColor:   core.HexColor(core.TextPrimaryColor),
+			BgColor:     core.HexColor(core.CardBgColor),
+			StrokeColor: core.HexColor(core.BorderLightColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				flushSave()
 				onBack()
 			},
-		)
+		})
 
 		// 交卷按钮（红色）
 		// submitBtn: 交卷按钮，标识符为 core.MyExamsSubmitBtnText。
 		// 功能与业务用途：点击该按钮可弹出确认提交对话框，确认后调用 state.SubmitMyExamSubmission 提交考试答案，显示得分结果并返回考试列表页面（通过调用 onBack 回调函数实现）。
-		submitBtn := customElements.CreateButton(
-			core.MyExamsSubmitBtnText, core.ModalCloseBtnWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.ColorErrorBg),
-			core.HexColor(core.ColorErrorBorder),
-			core.StrokeMedium, core.FontSizeBody,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		submitBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.MyExamsSubmitBtnText,
+			Width:       core.ModalCloseBtnWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.ColorErrorBg),
+			StrokeColor: core.HexColor(core.ColorErrorBorder),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				customElements.ShowCustomConfirm(
 					core.MyExamsConfirmSubmitTitle,
 					"确定",
 					"取消",
 					customElements.NewCenterRichText(core.MyExamsConfirmSubmitMsg),
-				func(confirm bool) bool {
-					if confirm {
-						// 交卷前立即落盘草稿（submit 为权威路径，此处保证服务器草稿与提交一致）。
-						flushSave()
-						state.SubmitMyExamSubmission(func(success bool, result *network.ExamResult, msg string) {
+					func(confirm bool) bool {
+						if confirm {
+							// 交卷前立即落盘草稿（submit 为权威路径，此处保证服务器草稿与提交一致）。
+							flushSave()
+							state.SubmitMyExamSubmission(func(success bool, result *network.ExamResult, msg string) {
 								if !success {
 									customElements.ShowCustomInformation(core.BankManageErrorMsgType, msg, w)
 									return
@@ -149,7 +157,7 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 					w,
 				)
 			},
-		)
+		})
 
 		titleLbl := canvas.NewText(state.Title, core.HexColor(core.TextPrimaryColor))
 		titleLbl.TextStyle = fyne.TextStyle{Bold: true}
@@ -160,7 +168,7 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 		if score <= 0 {
 			score = 1.0
 		}
-		metaLeftStr := fmt.Sprintf("第 %d/%d 题  %s（每题 %g 分）", state.Index+1, len(state.CurrentList), q.Type, score)
+		metaLeftStr := fmt.Sprintf("第 %d/%d 题  %s（每题 %g 分）", currentIdx+1, len(state.CurrentList), q.Type, score)
 		metaLeft := canvas.NewText(metaLeftStr, core.HexColor(core.TextMutedColor))
 		metaLeft.TextSize = core.FontSizeSmallest
 
@@ -171,21 +179,24 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 			}
 		}
 		summaryBtnText := fmt.Sprintf("答题卡 (%d/%d)", answeredCount, len(state.CurrentList))
-		summaryBtn := customElements.CreateButton(
-			summaryBtnText,
-			core.ModalCloseBtnWidth, core.NavButtonHeight,
-			core.HexColor(core.TextHintColor),
-			core.HexColor(core.SectionBgColor),
-			core.HexColor(core.SectionBgColor),
-			core.StrokeMedium, core.FontSizeDialogMsg,
-			false, false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,
-			fyne.TextTruncateOff,
-			func() {
+		summaryBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        summaryBtnText,
+			Width:       core.ModalCloseBtnWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.TextHintColor),
+			BgColor:     core.HexColor(core.SectionBgColor),
+			StrokeColor: core.HexColor(core.SectionBgColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeDialogMsg,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
 				ShowExamQuestionModal(w, state, refreshExamUI)
 			},
-		)
+		})
 
 		topNav := container.NewBorder(nil, nil, backBtn, submitBtn, titleCenter)
 		metaRow := container.NewBorder(nil, nil, metaLeft, summaryBtn, nil)
@@ -213,7 +224,7 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 			}
 		}
 
-		stemText := fmt.Sprintf("%d. %s", state.Index+1, q.Content)
+		stemText := fmt.Sprintf("%d. %s", currentIdx+1, q.Content)
 		stemLbl := widget.NewRichText(
 			&widget.TextSegment{
 				Style: widget.RichTextStyleSubHeading,
@@ -292,17 +303,21 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 
 				// optCard: 选项按钮，标识符为选项文本内容 optStr。
 				// 功能与业务用途：针对单选题和多选题，点击该按钮可选择或取消选择对应选项。对于多选题，支持多次切换选择状态；对于单选题，选择后可更改。
-				optCard := customElements.CreateButton(
-					optStr, 0, 0,
-					core.HexColor(core.TextBodyColor),
-					core.HexColor(bgColorStr),
-					core.HexColor(strokeColorStr),
-					1.5, 16,
-					false, false,
-					fyne.TextAlignCenter, // 👈 居中对齐
-					fyne.TextWrapOff,     // 👈 不换行
-					fyne.TextTruncateOff, // 👈 不换行（截断）
-					func() {
+				optCard := customElements.NewButton(customElements.ButtonSpec{
+					Text:        optStr,
+					Width:       0,
+					Height:      0,
+					TextColor:   core.HexColor(core.TextBodyColor),
+					BgColor:     core.HexColor(bgColorStr),
+					StrokeColor: core.HexColor(strokeColorStr),
+					StrokeWidth: 1.5,
+					TextSize:    16,
+					Bold:        false,
+					Disabled:    false,
+					Align:       fyne.TextAlignCenter, // 👈 居中对齐
+					Wrap:        fyne.TextWrapOff,     // 👈 不换行
+					Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+					OnTapped: func() {
 						if q.Type == "多选题" {
 							multiSelected[optIndex] = !multiSelected[optIndex]
 							var sel []string
@@ -324,7 +339,8 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 							scheduleSave()
 							refreshExamUI()
 						}
-					})
+					},
+				})
 
 				optionsBox.Add(optCard)
 				optionsBox.Add(marginBox2)
@@ -333,42 +349,51 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 
 		// prevBtn: 上一题按钮，标识符为 core.MyExamsPrevBtnText。
 		// 功能与业务用途：点击该按钮可切换到上一道题目（当当前题目索引大于0时可用），并刷新考试 UI。
-		prevBtn := customElements.CreateButton(
-			core.MyExamsPrevBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true, state.Index == 0,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
-				if state.Index > 0 {
-					state.Index--
+		prevBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.MyExamsPrevBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    !state.CanMovePracticeIndex(-1),
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 不换行
+			Truncation:  fyne.TextTruncateOff, // 不截断
+			OnTapped: func() {
+				// 索引移动与边界检查由 ModeMu 保护的 helper 完成；
+				// 落盘/刷新在锁外执行（Move 返回 false 表示已在边界）。
+				if state.MovePracticeIndex(-1) {
 					refreshExamUI()
 				}
 			},
-		)
+		})
 
 		// nextBtn: 下一题按钮，标识符为 core.MyExamsNextBtnText。
 		// 功能与业务用途：点击该按钮可切换到下一道题目（当当前题目索引小于总题目数减1时可用），并刷新考试 UI。
-		nextBtn := customElements.CreateButton(
-			core.MyExamsNextBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true, state.Index >= len(state.CurrentList)-1,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
-				if state.Index < len(state.CurrentList)-1 {
-					state.Index++
+		nextBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.MyExamsNextBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    !state.CanMovePracticeIndex(1),
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 不换行
+			Truncation:  fyne.TextTruncateOff, // 不截断
+			OnTapped: func() {
+				if state.MovePracticeIndex(1) {
 					refreshExamUI()
 				}
-			})
+			},
+		})
 
 		btnSpacing := canvas.NewRectangle(color.Transparent)
 		btnSpacing.SetMinSize(fyne.NewSize(20, 1))
@@ -387,14 +412,12 @@ func renderMyExamPage(w fyne.Window, state *core.AppState, onBack func()) {
 			container.NewStack(pageBgForExam(), cardStack),
 			nil,
 			func() {
-				if state.Index > 0 {
-					state.Index--
+				if state.MovePracticeIndex(-1) {
 					refreshExamUI()
 				}
 			},
 			func() {
-				if state.Index < len(state.CurrentList)-1 {
-					state.Index++
+				if state.MovePracticeIndex(1) {
 					refreshExamUI()
 				}
 			},
@@ -429,6 +452,8 @@ func showExamDetailDialog(w fyne.Window, state *core.AppState, exam *network.MyE
 		// 客户端在调用获取考试详情/事后回看接口 (GET /api/v1/my-exams/result/{session_id}) 时，
 		// URL 路径中传递的应当是调用 StartExam 返回的 exam_session_id 字符串（例如 "2-1-1708512345678901234"），
 		// 而非考试本身的数字 exam_id。
+		// 弹窗前留痕：会话 ID 缺失属于状态异常，记录便于线上诊断。
+		slog.Warn("exam session id missing, cannot fetch exam detail", "examID", exam.ExamID)
 		customElements.ShowCustomInformation(core.BankManageErrorMsgType, "考试会话ID不存在，无法获取考试详情", w)
 		return
 	}
@@ -453,17 +478,21 @@ func showExamDetailDialog(w fyne.Window, state *core.AppState, exam *network.MyE
 		if exam.Status == "active" || exam.Status == "in_progress" {
 			// pauseBtn: 暂停考试按钮，标识符为 core.MyExamsPauseExamBtnText。
 			// 功能与业务用途：当考试状态为"进行中"或"考试中"时显示，点击该按钮可调用 state.PauseExam 暂停当前考试会话，并在成功后刷新详情对话框。
-			pauseBtn := customElements.CreateButton(
-				core.MyExamsPauseExamBtnText, core.ActionBtnWidth, core.NavButtonHeight,
-				core.HexColor(core.CardBgColor),
-				core.HexColor(core.ColorWarningBg),
-				core.HexColor(core.ColorWarningBorder),
-				core.StrokeMedium, core.FontSizeSmall,
-				true, false,
-				fyne.TextAlignCenter, // 👈 居中对齐
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
+			pauseBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        core.MyExamsPauseExamBtnText,
+				Width:       core.ActionBtnWidth,
+				Height:      core.NavButtonHeight,
+				TextColor:   core.HexColor(core.CardBgColor),
+				BgColor:     core.HexColor(core.ColorWarningBg),
+				StrokeColor: core.HexColor(core.ColorWarningBorder),
+				StrokeWidth: core.StrokeMedium,
+				TextSize:    core.FontSizeSmall,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter, // 👈 居中对齐
+				Wrap:        fyne.TextWrapOff,     // 👈 不换行
+				Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+				OnTapped: func() {
 					// 规范 3.5.3：暂停/恢复端点 body 为 {exam_session_id}；传会话 ID 而非数字 exam_id。
 					state.PauseExam(sessionID, func(success bool, data *network.PauseResumeData, msg string) {
 						if success {
@@ -473,7 +502,8 @@ func showExamDetailDialog(w fyne.Window, state *core.AppState, exam *network.MyE
 							customElements.ShowCustomInformation(core.BankManageErrorMsgType, msg, w)
 						}
 					})
-				})
+				},
+			})
 			buttons = append(buttons, pauseBtn)
 		}
 

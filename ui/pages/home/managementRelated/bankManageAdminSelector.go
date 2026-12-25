@@ -2,7 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"strings"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -11,8 +10,8 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"strings"
 )
-
 
 // showSuperAdminViewSelector 为超级管理员显示管理员选择器对话框。
 //
@@ -85,20 +84,21 @@ func showSuperAdminViewSelector(w fyne.Window, state *core.AppState, skipSelecto
 		var adminDialogDial dialog.Dialog
 
 		// 确认按钮 (core.BankManageConfirmBtnText)：根据选择的管理员获取并显示其题库列表。
-		confirmBtn := customElements.CreateButton(
-			core.BankManageConfirmBtnText, // 按钮标识符：BankManageConfirmBtnText，按钮文本："确认"，功能与业务用途：提交用户选择的管理员/超级管理员，获取并展示其题库列表。
-			core.ActionBtnWidth,
-			core.DefaultBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			false, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		confirmBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManageConfirmBtnText, // 按钮标识符：BankManageConfirmBtnText，按钮文本："确认"，功能与业务用途：提交用户选择的管理员/超级管理员，获取并展示其题库列表。
+			Width:       core.ActionBtnWidth,
+			Height:      core.DefaultBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				if selectedOwner == "" {
 					customElements.ShowCustomInformation(core.BankManageInfoMsgType, core.BankManagePleaseSelectAdminMsg, w)
 					return
@@ -119,28 +119,29 @@ func showSuperAdminViewSelector(w fyne.Window, state *core.AppState, skipSelecto
 					showBankListForOwner(w, state, selectedOwner, banks, onSelected)
 				})
 			},
-		)
+		})
 
 		// 取消按钮 (core.BankManageCancelBtnText)：关闭管理员选择对话框，不执行任何查看操作。
-		cancelBtn := customElements.CreateButton(
-			core.BankManageCancelBtnText, // 按钮标识符：BankManageCancelBtnText，按钮文本："取消"，功能与业务用途：取消当前选择流程并关闭对话框。
-			core.ActionBtnWidth,
-			core.DefaultBtnHeight,
-			core.HexColor(core.TextBodyColor),
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BorderLightColor),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			false, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		cancelBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManageCancelBtnText, // 按钮标识符：BankManageCancelBtnText，按钮文本："取消"，功能与业务用途：取消当前选择流程并关闭对话框。
+			Width:       core.ActionBtnWidth,
+			Height:      core.DefaultBtnHeight,
+			TextColor:   core.HexColor(core.TextBodyColor),
+			BgColor:     core.HexColor(core.CardBgColor),
+			StrokeColor: core.HexColor(core.BorderLightColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				if adminDialogDial != nil {
 					adminDialogDial.Hide()
 				}
 			},
-		)
+		})
 
 		btnRow := container.NewHBox(
 			container.NewGridWrap(fyne.NewSize(1, core.LayoutSpacingH10)),
@@ -189,47 +190,49 @@ func buildAdminView(w fyne.Window, state *core.AppState, backToHome func()) *fyn
 	// 操作行，包含上传和查看按钮
 	actionRow := container.NewHBox(
 		// 上传题库按钮 (core.BankManageUploadBtnText)：点击后打开管理员上传题库的对话框，选择本地题库文件并上传到服务器。
-		customElements.CreateButton(
-			core.BankManageUploadBtnText, // 按钮标识符：BankManageUploadBtnText，按钮文本："上传题库"，功能与业务用途：提交用户选择的本地题库文件至服务器进行导入。
-			core.ActionBtnWidth,
-			core.DefaultBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			false, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManageUploadBtnText, // 按钮标识符：BankManageUploadBtnText，按钮文本："上传题库"，功能与业务用途：提交用户选择的本地题库文件至服务器进行导入。
+			Width:       core.ActionBtnWidth,
+			Height:      core.DefaultBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				showAdminUpload(w, state, func() {
 					// 上传完成后刷新页面
 					ShowBankManage(w, state, backToHome)
 				})
 			},
-		),
+		}),
 		// 查看题库按钮 (core.BankManageViewBtnText)：点击后打开查看自己题库列表的界面。
-		customElements.CreateButton(
-			core.BankManageViewBtnText, // 按钮标识符：BankManageViewBtnText，按钮文本："查看题库"，功能与业务用途：获取并展示当前管理员自己的题库列表。
-			core.ActionBtnWidth,
-			core.DefaultBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnSecondaryBg),
-			core.HexColor(core.BtnSecondaryBg),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			false, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManageViewBtnText, // 按钮标识符：BankManageViewBtnText，按钮文本："查看题库"，功能与业务用途：获取并展示当前管理员自己的题库列表。
+			Width:       core.ActionBtnWidth,
+			Height:      core.DefaultBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnSecondaryBg),
+			StrokeColor: core.HexColor(core.BtnSecondaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				showAdminViewBanks(w, state, func() {
 					// 查看完成后刷新页面
 					ShowBankManage(w, state, backToHome)
 				})
 			},
-		),
+		}),
 	)
 	return container.NewVBox(container.NewGridWrap(fyne.NewSize(1, core.LayoutSpacingH15)), actionRow)
 }
@@ -367,22 +370,23 @@ func showBankListForOwner(w fyne.Window, state *core.AppState, owner string, ban
 	}
 
 	// 返回按钮 (core.BankManageBackBtnText)：从题库列表页面返回到题库管理主页面。
-	backBtn := customElements.CreateButton(
-		core.BankManageBackBtnText, // 按钮标识符：BankManageBackBtnText，按钮文本："返回"，功能与业务用途：取消当前查看流程并返回上一级题库管理主页面。
-		core.BackBtnWidth,
-		core.BackBtnHeight,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BorderLightColor),
-		core.StrokeMedium,
-		core.AdminHeaderFontSize,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		backCallback,
-	)
-	titleCenter := customElements.CreateLabel(fmt.Sprintf(core.BankManageTitleBankOfUserFormat, owner), core.HexColor(core.TextPrimaryColor), core.FontSizePageTitle, true, false, false)
+	backBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.BankManageBackBtnText, // 按钮标识符：BankManageBackBtnText，按钮文本："返回"，功能与业务用途：取消当前查看流程并返回上一级题库管理主页面。
+		Width:       core.BackBtnWidth,
+		Height:      core.BackBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.AdminHeaderFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    backCallback,
+	})
+	titleCenter := customElements.CreateLabel(fmt.Sprintf(core.BankManageTitleBankOfUserFormat, owner), core.HexColor(core.TextPrimaryColor), core.FontSizePageTitle, true, false)
 
 	topBar := container.NewBorder(nil, nil, backBtn, nil, titleCenter)
 	pageBg := canvas.NewRectangle(core.HexColor(core.PageBgColor))
@@ -446,46 +450,48 @@ func buildMyBankCard(w fyne.Window, bank *network.MyBankItem, state *core.AppSta
 	infoText.TextSize = core.FontSizeSubtitle
 
 	// 下载题库按钮 (core.BankManageDownloadBtnText)：点击后弹出确认对话框，确认后从服务器下载该题库并保存到本地。
-	downloadBtn := customElements.CreateButton(
-		core.BankManageDownloadBtnText, // 按钮标识符：BankManageDownloadBtnText，按钮文本："下载题库"，功能与业务用途：从服务器下载指定题库并保存至本地存储目录。
-		core.BankManageCardBtnWidth,
-		core.NavButtonHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	downloadBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.BankManageDownloadBtnText, // 按钮标识符：BankManageDownloadBtnText，按钮文本："下载题库"，功能与业务用途：从服务器下载指定题库并保存至本地存储目录。
+		Width:       core.BankManageCardBtnWidth,
+		Height:      core.NavButtonHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			downloadMyBank(w, state, bank, onBack)
 		},
-	)
+	})
 
 	var btnRow fyne.CanvasObject
 	if state.Role == "superadmin" || state.Role == "admin" {
 		// 推送题库按钮 (core.BankManagePushBtnText)：点击后打开推送题库对话框，允许将该题库推送到其他管理员或用户。
-		pushBtn := customElements.CreateButton(
-			core.BankManagePushBtnText, // 按钮标识符：BankManagePushBtnText，按钮文本："推送题库"，功能与业务用途：将当前题库推送给选中的目标管理员或用户。
-			core.BankManageCardBtnWidth,
-			core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.ColorPushBtnBg),
-			core.HexColor(core.ColorPushBtnBg),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		pushBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManagePushBtnText, // 按钮标识符：BankManagePushBtnText，按钮文本："推送题库"，功能与业务用途：将当前题库推送给选中的目标管理员或用户。
+			Width:       core.BankManageCardBtnWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.ColorPushBtnBg),
+			StrokeColor: core.HexColor(core.ColorPushBtnBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				showPushBankDialog(w, state, bank.BankName, bank.OwnerUsername, func() {
 					ShowBankManage(w, state, onBack)
 				})
 			},
-		)
+		})
 		btnRow = container.NewHBox(downloadBtn, container.NewGridWrap(fyne.NewSize(1, core.LayoutSpacingH5)), pushBtn)
 	} else {
 		btnRow = container.NewHBox(downloadBtn)

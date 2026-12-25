@@ -142,9 +142,104 @@ func (t *buttonTextTheme) Size(name fyne.ThemeSizeName) float32 {
 	return t.Theme.Size(name)
 }
 
-// CreateButton 创建带边框的自定义按钮
-// 参数：文字、宽度、高度、文字颜色、背景颜色、边框颜色、边框宽度、文字大小、是否加粗、是否禁用、点击回调函数
-// 参数增加：align (对齐方式, 如 fyne.TextAlignCenter / fyne.TextAlignLeading), wrap (换行模式, 如 fyne.TextTruncate / fyne.TextWrapBreak)
+// ButtonSpec 描述创建 CustomButton 所需的全部参数。
+// 使用具名字段替代 CreateButton 的多个位置参数：每个参数自解释、
+// 避免位置错位，且后续新增字段不会破坏既有调用点。
+type ButtonSpec struct {
+	Text        string              // 按钮显示文字
+	Width       float32             // 宽度（<=0 表示自适应/填充父容器）
+	Height      float32             // 高度
+	TextColor   color.Color         // 文字颜色
+	BgColor     color.Color         // 背景颜色
+	StrokeColor color.Color         // 边框颜色
+	StrokeWidth float32             // 边框宽度
+	TextSize    float32             // 文字大小
+	Bold        bool                // 文字是否加粗
+	Disabled    bool                // 是否初始禁用
+	Align       fyne.TextAlign      // 文字对齐方式（如 fyne.TextAlignCenter / fyne.TextAlignLeading）
+	Wrap        fyne.TextWrap       // 换行模式（如 fyne.TextWrapOff / fyne.TextWrapBreak）
+	Truncation  fyne.TextTruncation // 截断模式（如 fyne.TextTruncateOff / fyne.TextTruncate）
+	OnTapped    func()              // 点击回调
+}
+
+// NewButton 根据 ButtonSpec 创建带边框的自定义按钮。
+// 这是推荐的创建方式：具名字段使每个参数自解释，避免位置参数错位。
+func NewButton(spec ButtonSpec) *CustomButton {
+	// 1. 使用支持换行的 widget.Label
+	lbl := widget.NewLabel(spec.Text)
+	lbl.Alignment = spec.Align
+	lbl.Wrapping = spec.Wrap
+	lbl.Truncation = spec.Truncation
+	lbl.TextStyle = fyne.TextStyle{Bold: spec.Bold}
+
+	// 💡 核心魔法：使用局部主题覆盖这个 Label 的颜色和字号
+	customTheme := &buttonTextTheme{
+		Theme:     theme.DefaultTheme(),
+		textColor: spec.TextColor,
+		textSize:  spec.TextSize,
+	}
+	// 用 ThemeOverride 容器将 Label 包裹起来
+	themedText := container.NewThemeOverride(lbl, customTheme)
+
+	// 2. 创建背景矩形
+	btnBg := canvas.NewRectangle(spec.BgColor)
+	btnBg.CornerRadius = core.InputCornerRadius
+	btnBg.StrokeColor = spec.StrokeColor
+	btnBg.StrokeWidth = spec.StrokeWidth
+
+	// 3. 将背景和文本进行叠加组合
+	// 注意：canvas.Text 在 Stack 中会自动按设置的 Alignment 对齐（如居中）
+	var btnContent fyne.CanvasObject
+	if spec.Wrap == fyne.TextWrapBreak {
+		// 换行模式（多行文本）：直接用 Stack 填充背景和文本，
+		// 让 Label 撑满按钮宽度并正常折行，避免 NewCenter 导致单字换行崩溃
+		btnContent = container.NewStack(btnBg, themedText)
+	} else {
+		// 单行模式：使用 NewCenter 保证文字在按钮中水平与垂直双向完美居中
+		btnContent = container.NewStack(btnBg, container.NewCenter(themedText))
+	}
+
+	// 4. 处理按钮尺寸
+	var sizedContainer *fyne.Container
+	if spec.Width > 0 {
+		sizedContainer = container.NewGridWrap(fyne.NewSize(spec.Width, spec.Height), btnContent)
+	} else {
+		minSizeRect := canvas.NewRectangle(color.Transparent)
+		minSizeRect.SetMinSize(fyne.NewSize(10, spec.Height))
+		sizedContainer = container.NewStack(minSizeRect, btnContent)
+	}
+
+	// 5. 构建 CustomButton 对象
+	btn := &CustomButton{
+		OnTapped:       spec.OnTapped,
+		btnLabel:       lbl,
+		btnBg:          btnBg,
+		container:      sizedContainer,
+		themedText:     themedText,
+		customTheme:    customTheme,
+		normalBg:       spec.BgColor,
+		normalText:     spec.TextColor,
+		normalStroke:   spec.StrokeColor,
+		disabledBg:     core.HexColor(core.BtnDisabledBg),
+		disabledText:   core.HexColor(core.TextSecondaryColor),
+		disabledStroke: core.HexColor(core.BtnDisabledStroke),
+	}
+
+	btn.ExtendBaseWidget(btn)
+
+	if spec.Disabled {
+		btn.Disable()
+	} else {
+		btn.Enable()
+	}
+
+	return btn
+}
+
+// CreateButton 创建带边框的自定义按钮。
+//
+// Deprecated: 位置参数过多且易错位，请改用 NewButton(ButtonSpec{...})。
+// 本函数仅作为兼容包装保留，内部委托给 NewButton。
 func CreateButton(
 	text string,
 	width, height float32,
@@ -157,113 +252,78 @@ func CreateButton(
 	truncation fyne.TextTruncation,
 	onTapped func(),
 ) *CustomButton {
-	// 1. 使用支持换行的 widget.Label
-	lbl := widget.NewLabel(text)
-	lbl.Alignment = align
-	lbl.Wrapping = wrap
-	lbl.Truncation = truncation
-	lbl.TextStyle = fyne.TextStyle{Bold: isBold}
-
-	// 💡 核心魔法：使用局部主题覆盖这个 Label 的颜色和字号
-	customTheme := &buttonTextTheme{
-		Theme:     theme.DefaultTheme(),
-		textColor: textColor,
-		textSize:  textSize,
-	}
-	// 用 ThemeOverride 容器将 Label 包裹起来
-	themedText := container.NewThemeOverride(lbl, customTheme)
-	//var centeredText fyne.CanvasObject = themedText
-	//if wrap == fyne.TextWrapBreak {
-	//	// 如果是换行模式，使用 container.NewCenter 保证文本在按钮中垂直居中
-	//	centeredText = container.NewCenter(themedText)
-	//}
-
-	// 2. 创建背景矩形
-	btnBg := canvas.NewRectangle(bgColor)
-	btnBg.CornerRadius = core.InputCornerRadius
-	btnBg.StrokeColor = strokeColor
-	btnBg.StrokeWidth = strokeWidth
-
-	// 3. 将背景和文本进行叠加组合
-	// 注意：canvas.Text 在 Stack 中会自动按设置的 Alignment 对齐（如居中）
-	var btnContent fyne.CanvasObject
-	if wrap == fyne.TextWrapBreak {
-		// 换行模式（多行文本）：直接用 Stack 填充背景和文本，
-		// 让 Label 撑满按钮宽度并正常折行，避免 NewCenter 导致单字换行崩溃
-		btnContent = container.NewStack(btnBg, themedText)
-	} else {
-		// 单行模式：使用 NewCenter 保证文字在按钮中水平与垂直双向完美居中
-		btnContent = container.NewStack(btnBg, container.NewCenter(themedText))
-	}
-
-	// 4. 处理按钮尺寸
-	var sizedContainer *fyne.Container
-	if width > 0 {
-		sizedContainer = container.NewGridWrap(fyne.NewSize(width, height), btnContent)
-	} else {
-		minSizeRect := canvas.NewRectangle(color.Transparent)
-		minSizeRect.SetMinSize(fyne.NewSize(10, height))
-		sizedContainer = container.NewStack(minSizeRect, btnContent)
-	}
-
-	// 5. 构建 CustomButton 对象
-	btn := &CustomButton{
-		OnTapped:       onTapped,
-		btnLabel:       lbl,
-		btnBg:          btnBg,
-		container:      sizedContainer,
-		themedText:     themedText,
-		customTheme:    customTheme,
-		normalBg:       bgColor,
-		normalText:     textColor,
-		normalStroke:   strokeColor,
-		disabledBg:     core.HexColor(core.BtnDisabledBg),
-		disabledText:   core.HexColor(core.TextSecondaryColor),
-		disabledStroke: core.HexColor(core.BtnDisabledStroke),
-	}
-
-	btn.ExtendBaseWidget(btn)
-
-	if isDisabled {
-		btn.Disable()
-	} else {
-		btn.Enable()
-	}
-
-	return btn
+	return NewButton(ButtonSpec{
+		Text:        text,
+		Width:       width,
+		Height:      height,
+		TextColor:   textColor,
+		BgColor:     bgColor,
+		StrokeColor: strokeColor,
+		StrokeWidth: strokeWidth,
+		TextSize:    textSize,
+		Bold:        isBold,
+		Disabled:    isDisabled,
+		Align:       align,
+		Wrap:        wrap,
+		Truncation:  truncation,
+		OnTapped:    onTapped,
+	})
 }
 
 // NewPrimaryButton 创建主操作按钮（高亮/主要按钮）
 func NewPrimaryButton(text string, onTapped func()) *CustomButton {
-	return CreateButton(
-		text,
-		core.BtnAutoSizeWidth, core.ActionBtnHeight,
-		color.White, core.HexColor(core.BtnPrimaryBg), core.HexColor(core.BtnPrimaryBg),
-		core.StrokeThin, core.FontSizeBody, true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff, onTapped,
-	)
+	return NewButton(ButtonSpec{
+		Text:        text,
+		Width:       core.BtnAutoSizeWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   color.White,
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeThin,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    onTapped,
+	})
 }
 
 // NewDangerButton 创建危险/删除操作按钮
 func NewDangerButton(text string, onTapped func()) *CustomButton {
-	return CreateButton(
-		text,
-		core.BtnAutoSizeWidth, core.ActionBtnHeight,
-		color.White, core.HexColor(core.ColorDeleteBtnBg), core.HexColor(core.ColorDeleteBtnBg),
-		core.StrokeThin, core.FontSizeBody, true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff, onTapped,
-	)
+	return NewButton(ButtonSpec{
+		Text:        text,
+		Width:       core.BtnAutoSizeWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   color.White,
+		BgColor:     core.HexColor(core.ColorDeleteBtnBg),
+		StrokeColor: core.HexColor(core.ColorDeleteBtnBg),
+		StrokeWidth: core.StrokeThin,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    onTapped,
+	})
 }
 
 // NewNormalButton 创建普通默认操作按钮
 func NewNormalButton(text string, onTapped func()) *CustomButton {
-	return CreateButton(
-		text,
-		core.BtnAutoSizeWidth, core.ActionBtnHeight,
-		core.HexColor(core.TextPrimaryColor), core.HexColor(core.CardBgColor), core.HexColor(core.BorderMediumColor),
-		core.StrokeThin, core.FontSizeBody, false, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff, onTapped,
-	)
+	return NewButton(ButtonSpec{
+		Text:        text,
+		Width:       core.BtnAutoSizeWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderMediumColor),
+		StrokeWidth: core.StrokeThin,
+		TextSize:    core.FontSizeBody,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    onTapped,
+	})
 }
 
 // CreateCard 创建带有标准圆角和边框的卡片容器
@@ -354,7 +414,12 @@ func (t *TouchInterceptor) DragEnd() {
 
 // GetTitle creates the top title bar showing the app title.
 func GetTitle() *fyne.Container {
-	version := fyne.CurrentApp().Metadata().Version
+	// fyne.CurrentApp() 在无应用上下文（如单元测试）中返回 nil，直接调用
+	// .Metadata() 会 panic，故先做 nil 防护；Metadata() 返回值类型，app 非 nil 时访问安全。
+	var version string
+	if app := fyne.CurrentApp(); app != nil {
+		version = app.Metadata().Version
+	}
 	if version == "" {
 		version = "1.0.0"
 	}
@@ -489,7 +554,7 @@ func (l *verticalOffsetLayout) Layout(objects []fyne.CanvasObject, size fyne.Siz
 	obj := objects[0]
 	minSize := obj.MinSize()
 	x := (size.Width - minSize.Width) / 2
-	y := (size.Height - minSize.Height) / 2 + l.offsetY
+	y := (size.Height-minSize.Height)/2 + l.offsetY
 	obj.Resize(minSize)
 	obj.Move(fyne.NewPos(x, y))
 }

@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
 
 	"fyne.io/fyne/v2"
 )
@@ -28,6 +30,35 @@ func GetStorageDir() string {
 		return customStorageDir
 	}
 	return fyne.CurrentApp().Storage().RootURI().Path()
+}
+
+// SanitizeBankName 清洗用户输入的题库名称，使其可以安全地用作存储文件名的单个片段
+// （存储 key、影子文件名如 "{名称}_错题集.json" 等），防止路径穿越与文件名注入：
+//   - 路径分隔符（/ 与 \）替换为 "_"，杜绝目录逃逸；
+//   - 控制字符（含 NUL、换行等）直接去除；
+//   - 连续的 ".." 折叠为 "."，消除残留的穿越片段；
+//   - 去除首尾空白。
+//
+// 若输入为空或清洗后为空（如仅由非法字符组成），返回空字符串，由调用方按无效名称处理。
+func SanitizeBankName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r == '/' || r == '\\':
+			b.WriteRune('_')
+		case unicode.IsControl(r):
+			// 丢弃控制字符
+		default:
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.TrimSpace(b.String())
+	// 纵深防御：分隔符已替换后理论上不会再穿越，仍折叠 ".." 避免生成怪异名称。
+	for strings.Contains(cleaned, "..") {
+		cleaned = strings.ReplaceAll(cleaned, "..", ".")
+	}
+	return cleaned
 }
 
 // SecuredStorageFile wraps payload data and its SHA-256 checksum for integrity verification.

@@ -398,6 +398,7 @@ const (
 	AdminNoUsersAvailableMsg        = "暂无可选用户"
 	AdminCreatePushBtnText          = "✅ 创建并推送考试"
 	AdminNoQuestionsAvailableMsg    = "暂无题目可选题"
+	AdminNoTemplatesMsg             = "暂无模板"
 	AdminConfirmPushTitle           = "确认推送"
 	AdminUserSelectionTitleTemplate = "选择目标用户（已选 %d 人）"
 	AdminLoadingText                = "加载中..."

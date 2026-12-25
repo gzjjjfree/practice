@@ -3,9 +3,7 @@ package network
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 
 	"github.com/gzjjjfree/practice/parser"
@@ -47,26 +45,14 @@ func (c *APIClient) FetchBankList() ([]ServerBankItem, error) {
 }
 
 // fetchBankExportRaw performs the shared GET /banks/{bank_id}/export request:
-// it issues the authenticated HTTP call, validates the non-2xx status, unmarshals
-// the outer {code,msg,data} envelope and checks the business code. The raw `data`
-// payload is returned to the caller for typed decoding (ServerBankData vs parser.BankData).
+// it goes through the unified doRequest → doRequestWithContext entry point so the
+// export inherits retry with backoff, 401 token auto-refresh (one replay), request
+// dedup and context propagation, instead of a hand-rolled one-shot http call that
+// failed on the first transient error. The outer {code,msg,data} envelope is decoded
+// into a json.RawMessage `data` payload, returned to the caller for typed decoding
+// (ServerBankData vs parser.BankData).
 func (c *APIClient) fetchBankExportRaw(bankID int) (json.RawMessage, error) {
 	endpoint := fmt.Sprintf("/banks/%d/export", bankID)
-	req, _ := http.NewRequest("GET", BaseURL+endpoint, nil)
-	req.Header.Set("Authorization", "Bearer "+c.GetToken())
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		slog.Warn("bank export request failed", "endpoint", endpoint, "err", err)
-		return nil, newNetworkError(endpoint, err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
-
-	if err := checkNon2xx(endpoint, resp.StatusCode, bodyBytes); err != nil {
-		return nil, err
-	}
 
 	type envelope struct {
 		Code int             `json:"code"`
@@ -74,11 +60,15 @@ func (c *APIClient) fetchBankExportRaw(bankID int) (json.RawMessage, error) {
 		Data json.RawMessage `json:"data"`
 	}
 	var env envelope
-	if err := json.Unmarshal(bodyBytes, &env); err != nil {
-		slog.Error("bank export response parse failed", "endpoint", endpoint, "err", err)
-		return nil, newParseError(endpoint, err)
+	// doRequest delegates to doRequestWithContext(context.Background(), ...):
+	// network errors are retried, 401 triggers one token-refresh replay, and the
+	// response body flows through the shared status/parse paths. /banks/{id}/export
+	// is deliberately outside the cacheableGet whitelist (large per-item payload).
+	if err := c.doRequest("GET", endpoint, nil, &env); err != nil {
+		return nil, err
 	}
 
+	// doRequestWithContext only validates HTTP status; the business code is checked here.
 	if env.Code != 0 {
 		return nil, newServerCodeError(endpoint, env.Code, env.Msg)
 	}

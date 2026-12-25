@@ -16,7 +16,7 @@ func TestParseBytesToBankJSON(t *testing.T) {
 		StorageKey:  "test_bank",
 		Questions: []QuestionItem{
 			{
-				ID:      1,
+				ID:      "1",
 				Type:    "单选题",
 				Content: "What is 1+1?",
 				Answer:  "A",
@@ -89,7 +89,7 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 		StorageKey:  "safe_key",
 		Questions: []QuestionItem{
 			{
-				ID:      1,
+				ID:      "1",
 				Content: "Question <script>evil()</script> content",
 				Answer:  "A",
 				Options: OptionMap{"A": "Option <img src=x onerror=alert(1)> A"},
@@ -106,7 +106,7 @@ func TestParserHelpersAndSanitize(t *testing.T) {
 
 	// Rune-safe truncation: multi-byte content is never split mid-character.
 	longBank := &BankData{
-		Questions: []QuestionItem{{ID: 2, Content: strings.Repeat("中", 10001), Answer: "A"}},
+		Questions: []QuestionItem{{ID: "2", Content: strings.Repeat("中", 10001), Answer: "A"}},
 	}
 	SanitizeBankData(longBank)
 	if got := longBank.Questions[0].Content; utf8.RuneCountInString(got) != 10000 {
@@ -164,12 +164,12 @@ func TestParseBytesToBankXLSXGarbage(t *testing.T) {
 	}
 }
 
-// buildJudgeXLSX creates a small workbook whose first sheet is named 判断题.
-func buildJudgeXLSX(t *testing.T, rows [][]string) []byte {
+// buildXLSX creates a small workbook with a single sheet named sheetName.
+func buildXLSX(t *testing.T, sheetName string, rows [][]string) []byte {
 	t.Helper()
 	f := excelize.NewFile()
 	defer f.Close()
-	if err := f.SetSheetName("Sheet1", "判断题"); err != nil {
+	if err := f.SetSheetName("Sheet1", sheetName); err != nil {
 		t.Fatal(err)
 	}
 	for r, row := range rows {
@@ -178,7 +178,7 @@ func buildJudgeXLSX(t *testing.T, rows [][]string) []byte {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.SetCellValue("判断题", name, cell); err != nil {
+			if err := f.SetCellValue(sheetName, name, cell); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -188,6 +188,11 @@ func buildJudgeXLSX(t *testing.T, rows [][]string) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// buildJudgeXLSX creates a small workbook whose first sheet is named 判断题.
+func buildJudgeXLSX(t *testing.T, rows [][]string) []byte {
+	return buildXLSX(t, "判断题", rows)
 }
 
 func openJudgeXLSX(t *testing.T, data []byte) *excelize.File {
@@ -243,5 +248,105 @@ func TestParseExcelJudgeSynthesizesWithoutOptions(t *testing.T) {
 	}
 	if q.Answer != "A" {
 		t.Errorf("expected answer mapped to A, got %q", q.Answer)
+	}
+}
+
+// TestParseTxtContentDirectExtendedLabels 锁定回归：TXT 题库的 J–L 选项
+// 不得在解析阶段被丢弃（选项标签上限全链路统一为 A–L）。
+func TestParseTxtContentDirectExtendedLabels(t *testing.T) {
+	txtContent := `选择题
+1. 下列哪些选项正确？
+A. 甲
+B. 乙
+C. 丙
+D. 丁
+E. 戊
+F. 己
+G. 庚
+H. 辛
+I. 壬
+J. 癸
+K. 子
+L. 丑
+`
+	bank, err := parseTxtContentDirect(txtContent, "txtData_test_extlabels")
+	if err != nil {
+		t.Fatalf("parseTxtContentDirect failed: %v", err)
+	}
+	if len(bank.Questions) != 1 {
+		t.Fatalf("expected 1 question, got %d", len(bank.Questions))
+	}
+	q := bank.Questions[0]
+	for _, label := range OptionLabels {
+		if q.Options[label] == "" {
+			t.Errorf("option %s was dropped during TXT parsing", label)
+		}
+	}
+}
+
+// TestQuestionItemUnmarshalIDCompat 锁定回归：QuestionItem.ID 为字符串形态后，
+// 必须同时兼容历史题库 JSON / 服务器 /export 响应中的数字 ID（"id": 5）与
+// 新版 UUID 字符串 ID（"id": "550e8400-…"）；缺失或 null 时保持空串。
+// Marshal 一律输出字符串形态，保证 UUID 稳定 ID 经保存→重载往返不丢失。
+func TestQuestionItemUnmarshalIDCompat(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"numeric legacy id", `{"id": 5, "content": "x"}`, "5"},
+		{"string uuid id", `{"id": "550e8400-e29b-41d4-a716-446655440000", "content": "x"}`, "550e8400-e29b-41d4-a716-446655440000"},
+		{"missing id", `{"content": "x"}`, ""},
+		{"null id", `{"id": null, "content": "x"}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var q QuestionItem
+			if err := json.Unmarshal([]byte(tc.json), &q); err != nil {
+				t.Fatalf("unmarshal failed: %v", err)
+			}
+			if q.ID != tc.want {
+				t.Errorf("ID = %q, want %q", q.ID, tc.want)
+			}
+			if q.Content != "x" {
+				t.Errorf("other fields must still unmarshal: content = %q", q.Content)
+			}
+		})
+	}
+
+	// Marshal 输出字符串形态（UUID 往返不丢失）
+	data, err := json.Marshal(QuestionItem{ID: "abc-123", Content: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"id":"abc-123"`) {
+		t.Errorf("marshal must emit string id, got %s", data)
+	}
+}
+
+// TestParseExcelExtendedOptionColumns 锁定回归：XLSX 题库的 选项J/K/L 列
+// 必须被识别并保留（表头键与选项键上限全链路统一为 A–L）。
+func TestParseExcelExtendedOptionColumns(t *testing.T) {
+	headerRow := []string{"题目", "答案"}
+	dataRow := []string{"题目1", "A"}
+	for _, label := range OptionLabels {
+		headerRow = append(headerRow, "选项"+strings.ToLower(label))
+		dataRow = append(dataRow, "opt"+label)
+	}
+	data := buildXLSX(t, "单选题", [][]string{headerRow, dataRow})
+	f := openJudgeXLSX(t, data)
+
+	bank, err := parseExcelFromOpenedFile(f, "xlsData_test_ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bank.Questions) != 1 {
+		t.Fatalf("expected 1 question, got %d", len(bank.Questions))
+	}
+	q := bank.Questions[0]
+	for _, label := range OptionLabels {
+		if want := "opt" + label; q.Options[label] != want {
+			t.Errorf("option %s = %q, want %q", label, q.Options[label], want)
+		}
 	}
 }

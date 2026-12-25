@@ -56,10 +56,15 @@ func (c *APIClient) doRequest(method, endpoint string, reqBody, respBody interfa
 // doRequestWithContext performs an HTTP request with context, JSON body and returns parsed response.
 // Accepts all 2xx success status codes (200 OK, 201 Created, etc.).
 // Includes retry mechanism for transient network or server errors, tiered LRU caching, request deduplication, and streaming JSON decoding.
-func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint string, reqBody, respBody interface{}) error {
+//
+// 返回值刻意命名为 err：in-flight 去重的 defer 闭包依赖它（call.err = err）向并发等待者
+// 回放发起方的结果。因此所有返回路径——包括非 2xx 与 401 等直接构造错误的 return——
+// 都必须落到命名返回值上；若某条路径只 return 内联构造的错误而不经过命名 err，
+// defer 会记录 call.err == nil 并把错误响应体写入 call.val，等待者随即把错误 JSON
+// 当成功载荷解码（结构体 respBody 静默假成功）。命名返回值由编译器保证这一约定。
+func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint string, reqBody, respBody interface{}) (err error) {
 	var reqBodyBytes []byte
 	var bodyBytes []byte
-	var err error
 
 	if reqBody != nil {
 		reqBodyBytes, err = json.Marshal(reqBody)
@@ -126,6 +131,9 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	startTime := time.Now()
 	maxRetries := 3
 	var resp *http.Response
+	// tokenRefreshed guards the 401 auto-refresh: at most one refresh replay per
+	// request, so a replay that is still rejected cannot loop forever.
+	tokenRefreshed := false
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		var req *http.Request
@@ -165,7 +173,7 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			return newNetworkError(endpoint, err)
 		}
 
-		// Handle 401 Unauthorized token auto-refresh.
+		// Handle 401 Unauthorized token auto-refresh (at most once per request).
 		// Read the body BEFORE closing it so that a failed refresh can surface a clear
 		// auth error, instead of falling through to read an already-closed body.
 		if resp.StatusCode == 401 && endpoint != "/auth/login" && endpoint != "/auth/refresh" {
@@ -173,26 +181,21 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			resp.Body.Close()
 
 			storage := NewTokenStorage()
+			if tokenRefreshed {
+				// The replayed request with the refreshed token was rejected again:
+				// the session is dead. Clear credentials and surface the 401.
+				_ = storage.ClearToken()
+				c.SetToken("")
+				return newHTTPStatusError(endpoint, 401, string(errBody))
+			}
+
 			refreshed := false
 			if refreshToken := storage.LoadRefreshToken(); refreshToken != "" {
 				if _, refErr := c.RefreshToken(refreshToken); refErr == nil {
-					newToken := c.GetToken()
-					_ = storage.SaveToken(newToken)
-					var retryReq *http.Request
-					if reqBodyBytes != nil {
-						retryReq, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, bytes.NewReader(reqBodyBytes))
-					} else {
-						retryReq, err = http.NewRequestWithContext(ctx, method, BaseURL+endpoint, nil)
-					}
-					if err == nil {
-						retryReq.Header.Set("Content-Type", "application/json")
-						retryReq.Header.Set("Authorization", "Bearer "+newToken)
-						resp, err = c.client.Do(retryReq)
-						if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-							refreshed = true
-							break
-						}
-					}
+					// RefreshToken already persisted the rotated refresh token;
+					// persist the new access token here as well.
+					_ = storage.SaveToken(c.GetToken())
+					refreshed = true
 				}
 			}
 			if !refreshed {
@@ -200,6 +203,16 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				c.SetToken("")
 				return newHTTPStatusError(endpoint, 401, string(errBody))
 			}
+
+			// Token refreshed: replay the request by re-entering the retry loop
+			// instead of issuing a one-off request here. The next attempt rebuilds
+			// the request with the new Authorization header (c.GetToken()), so the
+			// replay response flows through the same 5xx-retry, body-close and
+			// parsing paths as any other attempt — no leaked response bodies and
+			// no bypassed retry loop.
+			tokenRefreshed = true
+			attempt-- // the refresh replay must not consume a retry attempt
+			continue
 		}
 
 		// Retry on 5xx server errors
@@ -230,17 +243,12 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if shouldCache && c.cache != nil {
 			c.cache.put(cacheKey, endpoint, bodyBytes)
-			// Also update inFlight call.val if it exists
-			c.inFlightMu.Lock()
-			if call, exists := c.inFlight[cacheKey]; exists {
-				call.val = bodyBytes
-			}
-			c.inFlightMu.Unlock()
 		}
 		if respBody != nil {
 			decoder := json.NewDecoder(bytes.NewReader(bodyBytes))
-			if err := decoder.Decode(respBody); err != nil {
-				return newParseError(endpoint, err)
+			// 命名返回值 err 由 defer 捕获给等待者，此处刻意用独立变量避免遮蔽。
+			if decodeErr := decoder.Decode(respBody); decodeErr != nil {
+				return newParseError(endpoint, decodeErr)
 			}
 		}
 		return nil
@@ -254,7 +262,8 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 		Msg   string          `json:"msg"`
 		Error json.RawMessage `json:"error"`
 	}
-	if err := json.Unmarshal(bodyBytes, &apiErr); err == nil {
+	// 独立变量名：避免遮蔽命名返回值 err（defer 依赖它记录等待者可见的结果）。
+	if unmarshalErr := json.Unmarshal(bodyBytes, &apiErr); unmarshalErr == nil {
 		// error 字段兼容规范 §2 的两种形态：字符串 "detailed error" 或对象 {"message": "..."}。
 		errText := ""
 		if len(apiErr.Error) > 0 {

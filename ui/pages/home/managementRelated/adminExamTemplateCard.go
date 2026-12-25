@@ -2,7 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"strings"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -10,8 +9,8 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"strings"
 )
-
 
 // buildTemplateCardForPushExam 为模板项创建一个卡片，只保留删除按钮。
 //
@@ -28,7 +27,7 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 	bg.CornerRadius = core.TemplateCardCornerRadius
 
 	// Template name
-	nameText := customElements.CreateLabel("📋 "+tmpl.ExamName, core.HexColor(core.TextPrimaryColor), core.FontSizeHeading, true, true, false)
+	nameText := customElements.CreateLabel("📋 "+tmpl.ExamName, core.HexColor(core.TextPrimaryColor), core.FontSizeHeading, true, true)
 
 	// Info row
 	// 规范 3.4.1：bank_source 恒为 "local"（D18 后题目内联固化）。
@@ -79,22 +78,22 @@ func buildTemplateCardForPushExam(tmpl *network.TemplateItem, state *core.AppSta
 	timeInfoContainer := container.NewVBox(startTimeText, endTimeText)
 
 	// 删除按钮：标识符为"deleteBtn"，功能为点击后弹出确认对话框以删除当前模板（调用 onDelete 回调）。
-	deleteBtn := customElements.CreateButton(
-		core.TemplateDeleteBtnText,
-		core.TemplateDeleteBtnWidth,
-		core.TemplateBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.ColorErrorBg),
-		core.HexColor(core.ColorErrorBorder),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		onDelete,
-	)
+	deleteBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.TemplateDeleteBtnText,
+		Width:       core.TemplateDeleteBtnWidth,
+		Height:      core.TemplateBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.ColorErrorBg),
+		StrokeColor: core.HexColor(core.ColorErrorBorder),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    onDelete,
+	})
 
 	btnRow := container.NewHBox(deleteBtn)
 
@@ -233,20 +232,24 @@ func NewCustomWizardTabs(items ...*container.TabItem) (*CustomWizardTabs, fyne.C
 	for i, item := range items {
 		idx := i
 		it := item
-		btn := customElements.CreateButton(
-			it.Text,
-			115, 36,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.TextPrimaryColor),
-			core.HexColor(core.BorderLightColor),
-			1, 14, false, false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,
-			fyne.TextTruncateOff,
-			func() {
+		btn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        it.Text,
+			Width:       115,
+			Height:      36,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.TextPrimaryColor),
+			StrokeColor: core.HexColor(core.BorderLightColor),
+			StrokeWidth: 1,
+			TextSize:    14,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
 				wizard.Select(idx)
 			},
-		)
+		})
 		tabBtns = append(tabBtns, btn)
 		if i < 3 {
 			row1Objs = append(row1Objs, btn)

@@ -3,9 +3,9 @@ package home
 import (
 	"fmt"
 	"image/color"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -30,21 +30,22 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 
 	makeCustomGridBtn := func(icon, text string, action func()) fyne.CanvasObject {
 		// 将 width 传入 0 或父容器宽度，去除外部 NewCenter 包裹，使其填充 Grid 单元格[cite: 1]
-		btn := customElements.CreateButton(
-			text+" "+icon,
-			0, // 宽设置为 0，让布局自适应或直接在 CreateButton 内改用 Stack 填充[cite: 1, 2]
-			core.NavButtonHeight,
-			core.HexColor(core.TextBodyColor),
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BorderMediumColor),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			false,
-			false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			action)
+		btn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        text + " " + icon,
+			Width:       0, // 宽设置为 0，让布局自适应或直接在 NewButton 内改用 Stack 填充[cite: 1, 2]
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.TextBodyColor),
+			BgColor:     core.HexColor(core.CardBgColor),
+			StrokeColor: core.HexColor(core.BorderMediumColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped:    action,
+		})
 		return btn
 	}
 
@@ -161,96 +162,106 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 		}))
 	}
 
-	// Login/Logout button — 顶部全宽栏
-	var topLoginBar *fyne.Container
-	var updateTopLoginBar func()
+	// Login/Logout button — 顶部全宽栏。
+	// topLoginBar 与其内部按钮行 loginBarRow 只创建一次、绝不重新赋值：
+	// updateTopLoginBar 仅原位重建按钮行内容，homeContentBox 持有的引用始终
+	// 有效，刷新不再依赖子对象位置索引（原 Objects[1] 补丁在容器重排后会
+	// 静默失效）。
+	// 修复重点：改用标准的 HBox 配合透明矩形作为间隔，防止网格高度压缩崩塌
+	loginBarRow := container.NewGridWithColumns(3)
+	topLoginBar := container.NewBorder(loginBarRow, nil, nil, nil, layout.NewSpacer())
 
-	updateTopLoginBar = func() {
-
-		// 修复重点：改用标准的 HBox 配合透明矩形作为间隔，防止网格高度压缩崩塌
-
-		rightButtons := container.NewGridWithColumns(3)
+	updateTopLoginBar := func() {
+		loginBarRow.Objects = nil
 
 		// All logged-in users can access "题库管理"
-		bankManageBtn := customElements.CreateButton(
-			"题库管理",
-			0,
-			core.ActionBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.ColorSelectedBorder),
-			core.HexColor(core.BtnSecondaryBg),
-			core.StrokeMedium,
-			core.FontSizeSubtitle,
-			true,
-			false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		bankManageBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        "题库管理",
+			Width:       0,
+			Height:      core.ActionBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.ColorSelectedBorder),
+			StrokeColor: core.HexColor(core.BtnSecondaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeSubtitle,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				managementRelated.ShowBankManage(w, state, func() {
 					ShowHome(w, state)
 				})
 			},
-		)
+		})
 
-		rightButtons.Add(bankManageBtn)
+		loginBarRow.Add(bankManageBtn)
 
 		if state.IsAdmin {
 			// Admin: show "推送考试" button
-			pushExamBtn := customElements.CreateButton(
-				"推送考试",
-				0, core.ActionBtnHeight,
-				core.HexColor(core.CardBgColor),
-				core.HexColor("#8C27B0"),
-				core.HexColor("#8C27B0"),
-				core.StrokeMedium, core.FontSizeSubtitle,
-				true, false,
-				fyne.TextAlignCenter,
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
+			pushExamBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        "推送考试",
+				Width:       0,
+				Height:      core.ActionBtnHeight,
+				TextColor:   core.HexColor(core.CardBgColor),
+				BgColor:     core.HexColor("#8C27B0"),
+				StrokeColor: core.HexColor("#8C27B0"),
+				StrokeWidth: core.StrokeMedium,
+				TextSize:    core.FontSizeSubtitle,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter,
+				Wrap:        fyne.TextWrapOff,     // 👈 不换行
+				Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+				OnTapped: func() {
 
 					managementRelated.ShowAdminExamCreate(w, state, func() {
 						ShowHome(w, state)
 					})
-				})
-			rightButtons.Add(pushExamBtn)
+				},
+			})
+			loginBarRow.Add(pushExamBtn)
 		} else {
 			// Regular user: show "我的考试" button
-			myExamsBtn := customElements.CreateButton(
-				"我的考试",
-				0, core.ActionBtnHeight,
-				core.HexColor(core.CardBgColor),
-				core.HexColor("#4CAF50"),
-				core.HexColor("#4CAF50"),
-				core.StrokeMedium, core.FontSizeSubtitle,
-				true, false,
-				fyne.TextAlignCenter,
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
+			myExamsBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        "我的考试",
+				Width:       0,
+				Height:      core.ActionBtnHeight,
+				TextColor:   core.HexColor(core.CardBgColor),
+				BgColor:     core.HexColor("#4CAF50"),
+				StrokeColor: core.HexColor("#4CAF50"),
+				StrokeWidth: core.StrokeMedium,
+				TextSize:    core.FontSizeSubtitle,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter,
+				Wrap:        fyne.TextWrapOff,     // 👈 不换行
+				Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+				OnTapped: func() {
 					managementRelated.ShowMyExams(w, state, func() {
 						ShowHome(w, state)
 					})
-				})
-			rightButtons.Add(myExamsBtn)
+				},
+			})
+			loginBarRow.Add(myExamsBtn)
 		}
 
-		logoutBtn := customElements.CreateButton(
-			"退出 ("+core.TruncateUsername(state.Username)+")",
-			0,
-			core.ActionBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor("#FF6B6B"),
-			core.HexColor("#FF6B6B"),
-			core.StrokeMedium,
-			core.FontSizeSmall,
-			true,
-			false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		logoutBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        "退出 (" + core.TruncateUsername(state.Username) + ")",
+			Width:       0,
+			Height:      core.ActionBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor("#FF6B6B"),
+			StrokeColor: core.HexColor("#FF6B6B"),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeSmall,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				customElements.ShowCustomConfirm(
 					"提示",
 					"确定",
@@ -272,11 +283,11 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 						return true
 					}, w)
 			},
-		)
+		})
 
-		rightButtons.Add(logoutBtn)
+		loginBarRow.Add(logoutBtn)
 
-		topLoginBar = container.NewBorder(rightButtons, nil, nil, nil, layout.NewSpacer())
+		loginBarRow.Refresh()
 	}
 
 	// Initialize login UI state
@@ -317,9 +328,10 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 	mainLayout := container.NewBorder(layout.NewSpacer(), bottomPadding, nil, nil, homeContentBox)
 
 	refreshHomeUI = func() {
+		// 原位重建登录栏内容即可：topLoginBar/loginBarRow 是稳定引用，
+		// homeContentBox 无需（也不应）按位置索引替换子对象。
 		updateTopLoginBar()
 
-		homeContentBox.Objects[1] = topLoginBar
 		homeContentBox.Refresh()
 
 		if state.CurrentFileName != "" {
@@ -343,51 +355,27 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 			fileKey := key
 			showName := storageRelated.GetBankDisplayName(fileKey)
 
-			rowColor := &struct {
-				TextColor   string
-				BgColor     string
-				StrokeColor string
-			}{}
-			if fileKey == state.CurrentStorageKey {
-				rowColor = &struct {
-					TextColor   string
-					BgColor     string
-					StrokeColor string
-				}{
-					TextColor:   core.TextPrimaryColor,
-					BgColor:     core.ColorSelectedBg,
-					StrokeColor: core.ColorSelectedBorder,
-				}
-			} else {
-				rowColor = &struct {
-					TextColor   string
-					BgColor     string
-					StrokeColor string
-				}{
-					TextColor:   core.TextHintColor,
-					BgColor:     core.CardBgColor,
-					StrokeColor: core.BorderLightColor,
-				}
-			}
+			textColor, bgColor, strokeColor := bankRowColors(fileKey == state.CurrentStorageKey)
 
-			clickableRow := customElements.CreateButton(
-				"📄  "+showName,
-				-1,
-				core.FileListItemHeight,
-				core.HexColor(rowColor.TextColor),
-				core.HexColor(rowColor.BgColor),
-				core.HexColor(rowColor.StrokeColor),
-				core.StrokeMedium,
-				core.FontSizeSmall,
-				false, false,
-				fyne.TextAlignLeading,
-				fyne.TextWrapBreak,
-				fyne.TextTruncateOff,
-				func() {
+			clickableRow := customElements.NewButton(customElements.ButtonSpec{
+				Text:        "📄  " + showName,
+				Width:       -1,
+				Height:      core.FileListItemHeight,
+				TextColor:   core.HexColor(textColor),
+				BgColor:     core.HexColor(bgColor),
+				StrokeColor: core.HexColor(strokeColor),
+				StrokeWidth: core.StrokeMedium,
+				TextSize:    core.FontSizeSmall,
+				Bold:        false,
+				Disabled:    false,
+				Align:       fyne.TextAlignLeading,
+				Wrap:        fyne.TextWrapBreak,
+				Truncation:  fyne.TextTruncateOff,
+				OnTapped: func() {
 					storageRelated.LoadAndRenderBank(w, state, fileKey)
 					refreshHomeUI()
 				},
-			)
+			})
 
 			mLeft := canvas.NewRectangle(color.Transparent)
 			mLeft.SetMinSize(fyne.NewSize(3, 0))
@@ -435,6 +423,15 @@ func ShowHome(w fyne.Window, state *core.AppState) {
 	w.SetContent(wRootLayout)
 }
 
+// bankRowColors 返回已存储文件列表中单行的文字/背景/描边颜色：
+// 当前选中的题库行使用高亮配色，其余行使用弱化配色。
+func bankRowColors(selected bool) (textColor, bgColor, strokeColor string) {
+	if selected {
+		return core.TextPrimaryColor, core.ColorSelectedBg, core.ColorSelectedBorder
+	}
+	return core.TextHintColor, core.CardBgColor, core.BorderLightColor
+}
+
 // DeleteBank 执行删除题库并智能切换游标到下一个题库。
 func DeleteBank(w fyne.Window, state *core.AppState) {
 	targetStorageKey := state.CurrentStorageKey
@@ -451,29 +448,24 @@ func DeleteBank(w fyne.Window, state *core.AppState) {
 	}
 
 	storageDir := storageRelated.GetStorageDir()
+
+	// 影子文件以题库显示名命名（{名称}_错题集.json 等），显示名必须从被删除的
+	// 题库文件本身（targetStorageKey）推导，且要在删除题库文件之前读取。
+	// state.CurrentFileName 是可变全局状态：考试详情等流程会把它改写为其他题库
+	// 的名字，改名流程部分失败时也可能残留旧名——按它做前缀清理会误删显示名
+	// 相近的其他题库的影子文件，或让本题库的影子文件成为孤儿。
+	shadowName := storageRelated.GetBankDisplayName(targetStorageKey)
+
 	err := os.Remove(filepath.Join(storageDir, targetStorageKey+".json"))
 	if err != nil && !os.IsNotExist(err) {
+		// 弹窗前留痕：题库文件删除失败属于系统故障，必须落日志便于线上诊断。
+		slog.Error("failed to delete bank file", "file", targetStorageKey, "err", err)
 		dialog.ShowInformation("删除错误", fmt.Sprintf("删除题库错误: %v\n", err), w)
 		return
 	}
 
-	if state.CurrentFileName != "" {
-		files, readErr := os.ReadDir(storageDir)
-		if readErr == nil {
-			for _, f := range files {
-				if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-					continue
-				}
-				fileName := f.Name()
-				// 检查文件名前缀是否匹配，并且包含指定的衍生关键字
-				if strings.HasPrefix(fileName, state.CurrentFileName+"_") &&
-					(strings.Contains(fileName, "错题") || strings.Contains(fileName, "收藏") || strings.Contains(fileName, "记录")) {
-
-					_ = os.Remove(filepath.Join(storageDir, fileName))
-				}
-			}
-		}
-	}
+	// 按精确文件名删除影子文件（错题集/收藏集/答题记录），不再前缀扫描目录。
+	storageRelated.DeleteShadowFiles(shadowName)
 
 	state.StoredFiles = append(state.StoredFiles[:targetIndex], state.StoredFiles[targetIndex+1:]...)
 
@@ -491,11 +483,18 @@ func DeleteBank(w fyne.Window, state *core.AppState) {
 	} else {
 		state.CurrentStorageKey = ""
 		state.CurrentFileName = "未选择题库"
+		// Questions/CurrentList 清空必须在 ModeMu 内完成（见 core.PracticeState
+		// 并发约定）：后台自动跳转协程在锁内读取 len(CurrentList)，锁外清空会与其竞争。
+		state.ModeMu.Lock()
 		state.Questions = nil
 		state.CurrentList = nil
+		state.ModeMu.Unlock()
 
-		// 务必同步清空偏好记录，防止下次打开 APP 时报错
-		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", "")
+		// 务必同步清空偏好记录，防止下次打开 APP 时报错。
+		// fyne.CurrentApp() 在 headless/测试上下文可能为 nil，须防护避免 panic。
+		if app := fyne.CurrentApp(); app != nil {
+			app.Preferences().SetString("LastOpenedBankKey", "")
+		}
 
 	}
 }

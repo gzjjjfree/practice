@@ -28,21 +28,26 @@ import (
 //   - backToHome: func() 类型，返回主页面的回调函数，用于点击返回按钮时退出当前页面并返回首页。
 func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string, backToHome func()) {
 	// 【← 返回 按钮 (backBtn)】
-	backBtn := customElements.CreateButton(
-		"← 返回", core.BackBtnWidth, core.BackBtnHeight,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.SectionBgColor),
-		core.HexColor(core.SectionBgColor),
-		core.StrokeMedium, core.FontSizeButton,
-		true, false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		func() {
+	backBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "← 返回",
+		Width:       core.BackBtnWidth,
+		Height:      core.BackBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.SectionBgColor),
+		StrokeColor: core.HexColor(core.SectionBgColor),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if backToHome != nil {
 				backToHome()
 			}
-		})
+		},
+	})
 
 	modeText := canvas.NewText(practiceMode, core.HexColor(core.TextSecondaryColor))
 	modeText.TextSize = core.FontSizeBody
@@ -71,39 +76,47 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 	// 【题库操作按钮】仅在「修正题目」模式下显示，其它练习模式不展示
 	var bankActionRow fyne.CanvasObject
 	if practiceMode == "修正题目" {
-		btnEditBankName := customElements.CreateButton(
-			"修改题库名", 120, 35,
-			core.HexColor(core.TextPrimaryColor),
-			core.HexColor(core.ColorSelectedBorder),
-			core.HexColor(core.ColorSelectedBorder),
-			1.5, 16,
-			true, false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,
-			fyne.TextTruncateOff,
-			func() {
+		btnEditBankName := customElements.NewButton(customElements.ButtonSpec{
+			Text:        "修改题库名",
+			Width:       120,
+			Height:      35,
+			TextColor:   core.HexColor(core.TextPrimaryColor),
+			BgColor:     core.HexColor(core.ColorSelectedBorder),
+			StrokeColor: core.HexColor(core.ColorSelectedBorder),
+			StrokeWidth: 1.5,
+			TextSize:    16,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
 				ShowEditBankNameDialog(w, state, func() {
 					ShowTypeSelection(w, state, practiceMode, backToHome)
 				})
 			},
-		)
+		})
 
-		btnAddBank := customElements.CreateButton(
-			"新增题库", 120, 35,
-			core.HexColor(core.TextPrimaryColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			1.5, 16,
-			true, false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,
-			fyne.TextTruncateOff,
-			func() {
+		btnAddBank := customElements.NewButton(customElements.ButtonSpec{
+			Text:        "新增题库",
+			Width:       120,
+			Height:      35,
+			TextColor:   core.HexColor(core.TextPrimaryColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: 1.5,
+			TextSize:    16,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
 				ShowAddNewBankDialog(w, state, func() {
 					ShowTypeSelection(w, state, practiceMode, backToHome)
 				})
 			},
-		)
+		})
 
 		bankActionRow = container.NewCenter(container.NewHBox(btnEditBankName, container.NewGridWrap(fyne.NewSize(15, 1)), btnAddBank))
 	}
@@ -144,20 +157,21 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 		displayText := fmt.Sprintf("🏷️ 题目%d. (%s)", i+1, typeStr)
 
 		// 【题型选择按钮 (clickableRow)】：采用与主界面文件列表一致的尺寸与对齐样式
-		clickableRow := customElements.CreateButton(
-			displayText,
-			-1,                      // 👈 -1 代表全宽自适应填充
-			core.FileListItemHeight, // 👈 统一使用与文件列表项一样的高度
-			core.HexColor(core.TextHintColor),
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BorderLightColor),
-			core.StrokeMedium,
-			core.FontSizeSmall, // 👈 使用统一的小字号 FontSizeSmall
-			false, false,
-			fyne.TextAlignLeading, // 👈 靠左对齐
-			fyne.TextWrapBreak,    // 👈 自动换行
-			fyne.TextTruncateOff,  // 👈 不截断
-			func() {
+		clickableRow := customElements.NewButton(customElements.ButtonSpec{
+			Text:        displayText,
+			Width:       -1,                      // 👈 -1 代表全宽自适应填充
+			Height:      core.FileListItemHeight, // 👈 统一使用与文件列表项一样的高度
+			TextColor:   core.HexColor(core.TextHintColor),
+			BgColor:     core.HexColor(core.CardBgColor),
+			StrokeColor: core.HexColor(core.BorderLightColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeSmall, // 👈 使用统一的小字号 FontSizeSmall
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignLeading, // 👈 靠左对齐
+			Wrap:        fyne.TextWrapBreak,    // 👈 自动换行
+			Truncation:  fyne.TextTruncateOff,  // 👈 不截断
+			OnTapped: func() {
 				var tempList []core.Question
 				tempList = make([]core.Question, 0)
 
@@ -203,7 +217,7 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 
 				state.ModeMu.Lock()
 				if state.Title != "" {
-					state.ModeIndices[state.Title] = state.Index
+					state.ModeIndices[state.Title] = state.GetPracticeIndexLocked()
 				}
 
 				state.CurrentList = filteredList
@@ -211,14 +225,9 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 
 				empty := len(state.CurrentList) == 0 && practiceMode != "修正题目"
 				if !empty {
-					state.Index = state.ModeIndices[state.Title]
-
-					if state.Index >= len(state.CurrentList) {
-						state.Index = 0
-						if len(state.CurrentList) > 0 {
-							state.Index = len(state.CurrentList) - 1
-						}
-					}
+					// 已持有 ModeMu，使用 locked 变体收敛到当前列表范围，避免
+					// 公开 setter 重复加锁死锁；同步 ModeIndices 读写也在本锁内。
+					state.SetPracticeIndexLocked(state.ModeIndices[state.Title])
 
 					if state.ModeRecords == nil {
 						state.ModeRecords = make(map[string]map[string]string)
@@ -240,7 +249,8 @@ func ShowTypeSelection(w fyne.Window, state *core.AppState, practiceMode string,
 				ShowPractice(w, state, func(win fyne.Window, st *core.AppState) {
 					ShowTypeSelection(win, st, practiceMode, backToHome)
 				})
-			})
+			},
+		})
 
 		// =================【控制列表项外边距，对齐文件列表】=================
 		mLeft := canvas.NewRectangle(color.Transparent)

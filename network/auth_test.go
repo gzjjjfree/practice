@@ -33,18 +33,29 @@ func TestTokenStorageRoundtrip(t *testing.T) {
 	}
 }
 
-func TestTokenStorageLegacyPlainFallback(t *testing.T) {
+func TestTokenStorageLegacyFormatsRejected(t *testing.T) {
 	dir := t.TempDir()
-	legacy := []byte(`{"token":"legacy","refresh":"lr"}`)
-	if err := os.WriteFile(filepath.Join(dir, tokenFileName), legacy, 0o600); err != nil {
+	ts := &TokenStorage{storageDir: dir}
+
+	// Oldest format: plain JSON on disk — no longer read.
+	plain := []byte(`{"token":"legacy","refresh":"lr"}`)
+	if err := os.WriteFile(filepath.Join(dir, tokenFileName), plain, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ts := &TokenStorage{storageDir: dir}
-	if got := ts.LoadToken(); got != "legacy" {
-		t.Errorf("LoadToken = %q, want legacy", got)
+	if got := ts.LoadToken(); got != "" {
+		t.Errorf("LoadToken with legacy plaintext = %q, want empty", got)
 	}
-	if got := ts.LoadRefreshToken(); got != "lr" {
-		t.Errorf("LoadRefreshToken = %q, want lr", got)
+
+	// Historical format: fixed-key XOR-obfuscated JSON — no longer read.
+	xored := make([]byte, len(plain))
+	for i, b := range plain {
+		xored[i] = b ^ 0xA5
+	}
+	if err := os.WriteFile(filepath.Join(dir, tokenFileName), xored, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ts.LoadToken(); got != "" {
+		t.Errorf("LoadToken with legacy XOR data = %q, want empty", got)
 	}
 }
 

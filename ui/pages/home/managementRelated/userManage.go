@@ -39,25 +39,26 @@ import (
 //     - 批量构建用户卡片并渲染到 UI。
 func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	// 返回按钮：用于返回到主页。标识符为 backBtn，功能为触发 backToHome 回调函数以退出当前用户管理页面并返回主界面。
-	backBtn := customElements.CreateButton(
-		core.AdminBackBtnText,
-		core.BackBtnWidth, core.BackBtnHeight,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BorderLightColor),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	backBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminBackBtnText,
+		Width:       core.BackBtnWidth,
+		Height:      core.BackBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			backToHome()
 		},
-	)
+	})
 
-	titleCenter := customElements.CreateLabel(core.UserManageTitleText, core.HexColor(core.TextPrimaryColor), core.FontSizePageTitle, true, false, false)
+	titleCenter := customElements.CreateLabel(core.UserManageTitleText, core.HexColor(core.TextPrimaryColor), core.FontSizePageTitle, true, false)
 
 	topBar := container.NewBorder(nil, nil, backBtn, nil, titleCenter)
 	pageBg := canvas.NewRectangle(core.HexColor(core.PageBgColor))
@@ -68,49 +69,51 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 
 	// 操作按钮行
 	// 创建用户按钮：用于打开创建新用户对话框。标识符为 createUserBtn，功能为调用 showCreateUserDialog 创建新用户，并在创建成功后刷新用户列表。
-	createUserBtn := customElements.CreateButton(
-		core.UserManageCreateUserBtnText,
-		core.ActionBtnWidth, core.ActionBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	createUserBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.UserManageCreateUserBtnText,
+		Width:       core.ActionBtnWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			showCreateUserDialog(w, state, func() {
 				refreshUserList()
 			})
 		},
-	)
+	})
 
 	var actionRow *fyne.Container
 	if state.IsAdmin {
 		// 查看管理员按钮：用于进入管理员管理页面。标识符为 viewAdminsBtn，功能为调用 ShowAdminManage 展示管理员管理界面，并在返回时重新渲染用户管理页面以刷新状态。
-		viewAdminsBtn := customElements.CreateButton(
-			core.UserManageViewAdminsBtnText,
-			core.ActionBtnWidth, core.ActionBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.RoleAdminColor),
-			core.HexColor(core.RoleAdminColor),
-			core.StrokeMedium,
-			core.AdminDialogBtnFontSize,
-			true,
-			false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		viewAdminsBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.UserManageViewAdminsBtnText,
+			Width:       core.ActionBtnWidth,
+			Height:      core.ActionBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.RoleAdminColor),
+			StrokeColor: core.HexColor(core.RoleAdminColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.AdminDialogBtnFontSize,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				ShowAdminManage(w, state, func() {
 					// Re-render user management page to refresh state
 					ShowUserManage(w, state, backToHome)
 				})
 			},
-		)
+		})
 
 		actionRow = container.NewHBox(createUserBtn, viewAdminsBtn)
 	} else {
@@ -118,7 +121,7 @@ func ShowUserManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	}
 
 	refreshUserList = func() {
-		if !state.IsAdmin && !state.IsLoggedIn {
+		if !state.IsAdmin || !state.IsLoggedIn {
 			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.UserManageNoAdminPermissionMsg, w)
 			backToHome()
 			return
@@ -291,38 +294,40 @@ func buildUserCard(user *network.UserItem, state *core.AppState, userMap map[int
 
 	// 操作按钮
 	// 编辑用户按钮：用于打开更新用户对话框。标识符为 editBtn，功能为触发 onEdit 回调以编辑当前用户的详细信息（如用户名、密码或角色）。
-	editBtn := customElements.CreateButton(
-		core.UserManageEditBtnText,
-		core.CardActionBtnWidth, core.ActionBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium,
-		core.CardActionBtnFontSize,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		onEdit,
-	)
+	editBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.UserManageEditBtnText,
+		Width:       core.CardActionBtnWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.CardActionBtnFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    onEdit,
+	})
 
 	// 删除用户按钮：用于删除当前用户。标识符为 deleteBtn，功能为触发 onDelete 回调以弹出确认对话框并执行用户删除操作。
-	deleteBtn := customElements.CreateButton(
-		core.UserManageDeleteBtnText,
-		core.CardActionBtnWidth, core.ActionBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.ColorErrorBg),
-		core.HexColor(core.ColorErrorBg),
-		core.StrokeMedium,
-		core.CardActionBtnFontSize,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		onDelete,
-	)
+	deleteBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.UserManageDeleteBtnText,
+		Width:       core.CardActionBtnWidth,
+		Height:      core.ActionBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.ColorErrorBg),
+		StrokeColor: core.HexColor(core.ColorErrorBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.CardActionBtnFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    onDelete,
+	})
 
 	btnRow := container.NewHBox(editBtn, deleteBtn)
 
@@ -563,25 +568,26 @@ func showUpdateUserDialog(w fyne.Window, state *core.AppState, user *network.Use
 //     - 批量构建管理员卡片并渲染到 UI。
 func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	// 返回按钮：用于返回到主页。标识符为 backBtn，功能为触发 backToHome 回调函数以退出当前管理员管理页面并返回主界面。
-	backBtn := customElements.CreateButton(
-		core.AdminBackBtnText,
-		core.BackBtnWidth, core.BackBtnHeight,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BorderLightColor),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	backBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminBackBtnText,
+		Width:       core.BackBtnWidth,
+		Height:      core.BackBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			backToHome()
 		},
-	)
+	})
 
-	titleCenter := customElements.CreateLabel(core.AdminManageTitleText, core.HexColor(core.TextPrimaryColor), core.FontSizePageTitle, true, false, false)
+	titleCenter := customElements.CreateLabel(core.AdminManageTitleText, core.HexColor(core.TextPrimaryColor), core.FontSizePageTitle, true, false)
 
 	topBar := container.NewBorder(nil, nil, backBtn, nil, titleCenter)
 	pageBg := canvas.NewRectangle(core.HexColor(core.PageBgColor))
@@ -591,7 +597,7 @@ func ShowAdminManage(w fyne.Window, state *core.AppState, backToHome func()) {
 	var refreshAdminList func()
 
 	refreshAdminList = func() {
-		if !state.IsAdmin && !state.IsLoggedIn {
+		if !state.IsAdmin || !state.IsLoggedIn {
 			customElements.ShowCustomInformation(core.TemplateManageInfoMsgType, core.AdminManageNoAdminPermissionMsg, w)
 			backToHome()
 			return

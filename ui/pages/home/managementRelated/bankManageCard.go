@@ -3,9 +3,6 @@ package managementRelated
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"strings"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -16,8 +13,10 @@ import (
 	"github.com/gzjjjfree/practice/network"
 	"github.com/gzjjjfree/practice/parser"
 	"github.com/gzjjjfree/practice/storageRelated"
+	"log/slog"
+	"strings"
+	"time"
 )
-
 
 // buildBankCardForOwner 为所有者视图中的 BankItem 创建题库卡片。
 //
@@ -60,39 +59,41 @@ func buildBankCardForOwner(w fyne.Window, bank *network.BankItem, state *core.Ap
 	infoText.TextSize = core.FontSizeSubtitle
 
 	// 下载题库按钮 (core.BankManageDownloadBtnText)：点击后弹出确认对话框，确认后从服务器下载该题库并保存到本地。
-	downloadBtn := customElements.CreateButton(
-		core.BankManageDownloadBtnText, // 按钮标识符：BankManageDownloadBtnText，按钮文本："下载题库"，功能与业务用途：从服务器下载指定题库并保存至本地存储目录。
-		core.BankManageCardBtnWidth,
-		core.NavButtonHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	downloadBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.BankManageDownloadBtnText, // 按钮标识符：BankManageDownloadBtnText，按钮文本："下载题库"，功能与业务用途：从服务器下载指定题库并保存至本地存储目录。
+		Width:       core.BankManageCardBtnWidth,
+		Height:      core.NavButtonHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			downloadBankForOwner(w, state, bank, onBack)
 		},
-	)
+	})
 
 	// 删除题库按钮 (core.BankManageDeleteBtnText)：点击后弹出确认对话框，确认后从服务器删除该题库并刷新列表。
-	deleteBtn := customElements.CreateButton(
-		core.BankManageDeleteBtnText, // 按钮标识符：BankManageDeleteBtnText，按钮文本："删除题库"，功能与业务用途：向服务器发起删除请求，成功后刷新当前所有者的题库列表。
-		core.BankManageCardBtnWidth,
-		core.NavButtonHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.ColorDeleteBtnBg),
-		core.HexColor(core.ColorDeleteBtnBg),
-		core.StrokeMedium,
-		core.FontSizeButton,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	deleteBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.BankManageDeleteBtnText, // 按钮标识符：BankManageDeleteBtnText，按钮文本："删除题库"，功能与业务用途：向服务器发起删除请求，成功后刷新当前所有者的题库列表。
+		Width:       core.BankManageCardBtnWidth,
+		Height:      core.NavButtonHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.ColorDeleteBtnBg),
+		StrokeColor: core.HexColor(core.ColorDeleteBtnBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeButton,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			customElements.ShowCustomConfirm(
 				core.BankManageConfirmDeleteMsg,
 				"确定",
@@ -114,30 +115,31 @@ func buildBankCardForOwner(w fyne.Window, bank *network.BankItem, state *core.Ap
 				w,
 			)
 		},
-	)
+	})
 
 	var btnRow fyne.CanvasObject
 	if state.Role == "superadmin" || state.Role == "admin" {
 		// 推送题库按钮 (core.BankManagePushBtnText)：点击后打开推送题库对话框，允许将该题库推送到其他管理员或用户。
-		pushBtn := customElements.CreateButton(
-			core.BankManagePushBtnText, // 按钮标识符：BankManagePushBtnText，按钮文本："推送题库"，功能与业务用途：将当前题库推送给选中的目标管理员或用户。
-			core.BankManageCardBtnWidth,
-			core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.ColorPushBtnBg),
-			core.HexColor(core.ColorPushBtnBg),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		pushBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManagePushBtnText, // 按钮标识符：BankManagePushBtnText，按钮文本："推送题库"，功能与业务用途：将当前题库推送给选中的目标管理员或用户。
+			Width:       core.BankManageCardBtnWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.ColorPushBtnBg),
+			StrokeColor: core.HexColor(core.ColorPushBtnBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				showPushBankDialog(w, state, displayName, owner, func() {
 					refreshBankListForOwner(w, state, owner, onBack)
 				})
 			},
-		)
+		})
 		btnRow = container.NewHBox(
 			downloadBtn, container.NewGridWrap(fyne.NewSize(1, core.LayoutSpacingH5)),
 			pushBtn, container.NewGridWrap(fyne.NewSize(1, core.LayoutSpacingH5)), deleteBtn,
@@ -293,20 +295,21 @@ func showPushBankDialog(w fyne.Window, state *core.AppState, displayName, ownerU
 		var dialogDial dialog.Dialog
 
 		// 确认推送按钮 (core.BankManageConfirmUploadBtnText)：将选中的题库推送到用户选择的管理员或用户，支持覆盖选项。
-		pushBtn := customElements.CreateButton(
-			core.BankManageConfirmUploadBtnText, // 按钮标识符：BankManageConfirmUploadBtnText，按钮文本："确认推送"，功能与业务用途：向服务器发起推送请求，将题库分发给选中的目标用户。
-			core.ActionBtnWidth,
-			core.DefaultBtnHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		pushBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManageConfirmUploadBtnText, // 按钮标识符：BankManageConfirmUploadBtnText，按钮文本："确认推送"，功能与业务用途：向服务器发起推送请求，将题库分发给选中的目标用户。
+			Width:       core.ActionBtnWidth,
+			Height:      core.DefaultBtnHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				var selectedUsernames []string
 				for uname, isSelected := range selectedMap {
 					if isSelected {
@@ -337,28 +340,29 @@ func showPushBankDialog(w fyne.Window, state *core.AppState, displayName, ownerU
 					}
 				})
 			},
-		)
+		})
 
 		// 取消按钮 (core.BankManageCancelBtnText)：关闭推送题库对话框，不执行任何推送操作。
-		cancelBtn := customElements.CreateButton(
-			core.BankManageCancelBtnText, // 按钮标识符：BankManageCancelBtnText，按钮文本："取消"，功能与业务用途：取消当前推送流程并关闭对话框。
-			core.ActionBtnWidth,
-			core.DefaultBtnHeight,
-			core.HexColor(core.TextBodyColor),
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BorderLightColor),
-			core.StrokeMedium,
-			core.FontSizeButton,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		cancelBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.BankManageCancelBtnText, // 按钮标识符：BankManageCancelBtnText，按钮文本："取消"，功能与业务用途：取消当前推送流程并关闭对话框。
+			Width:       core.ActionBtnWidth,
+			Height:      core.DefaultBtnHeight,
+			TextColor:   core.HexColor(core.TextBodyColor),
+			BgColor:     core.HexColor(core.CardBgColor),
+			StrokeColor: core.HexColor(core.BorderLightColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				if dialogDial != nil {
 					dialogDial.Hide()
 				}
 			},
-		)
+		})
 
 		btnRow := container.NewHBox(
 			container.NewGridWrap(fyne.NewSize(1, core.LayoutSpacingH10)),
@@ -416,7 +420,7 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 		// 使用公共函数查找冲突文件
 		oldFileNames := storageRelated.FindExistingBankFiles(storageDir, humanName)
 
-		saveBank := func(choice storageRelated.ConflictResolutionChoice) {
+		processAndSave := func(choice storageRelated.ConflictResolutionChoice) {
 			var newStorageKey string
 			fileName := humanName
 
@@ -426,6 +430,8 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 				// 覆盖原有旧文件
 				err := storageRelated.OverwriteExistingBankFiles(storageDir, oldFileNames)
 				if err != nil {
+					// 弹窗前留痕：覆盖旧题库文件失败属于系统故障，必须落日志。
+					slog.Error("failed to overwrite existing bank files", "files", oldFileNames, "err", err)
 					customElements.ShowCustomInformation(core.BankManageErrorMsgType, "保存文件失败: "+err.Error(), w)
 					return
 				}
@@ -454,18 +460,26 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 
 			jsonData, err := json.Marshal(bankData)
 			if err != nil {
+				// 弹窗前留痕：下载题库序列化失败属于系统故障，必须落日志。
+				slog.Error("failed to marshal downloaded bank data", "bankID", bankID, "err", err)
 				customElements.ShowCustomInformation(core.BankManageErrorMsgType, "转换数据失败", w)
 				return
 			}
 
 			filePath := fmt.Sprintf("%s/%s.json", storageDir, newStorageKey)
-			if err := os.WriteFile(filePath, jsonData, 0644); err != nil {
+			if err := storageRelated.AtomicWriteFileWithChecksum(filePath, jsonData); err != nil {
+				// 弹窗前留痕：下载题库写盘失败属于系统故障，必须落日志。
+				slog.Error("failed to write downloaded bank file", "path", filePath, "bankID", bankID, "err", err)
 				customElements.ShowCustomInformation(core.BankManageErrorMsgType, "保存文件失败", w)
 				return
 			}
 
 			state.CurrentStorageKey = bankData.StorageKey
 			state.CurrentFileName = bankData.DisplayName
+			// 切换题库：完整重置会话级状态，避免旧题库的
+			// ModeRecords/ModeIndices/Title/UserAnswers/Submitted 残留后被
+			// SavePracticeProgress 写进新题库的答题记录文件（参见 correct.go:1264-1266）。
+			state.ResetPracticeSession()
 			core.SyncQuestionsToState(state, &bankData)
 
 			customElements.ShowCustomInformation(core.BankManageSuccessMsgType, core.BankManageDownloadSuccessMsg, w)
@@ -478,10 +492,10 @@ func executeDownloadAndSave(w fyne.Window, state *core.AppState, bankID int, dis
 		// 文件重复弹窗确认
 		if len(oldFileNames) > 0 {
 			storageRelated.ShowFileConflictDialog(w, humanName, func(choice storageRelated.ConflictResolutionChoice) {
-				saveBank(choice)
+				processAndSave(choice)
 			})
 		} else {
-			saveBank(storageRelated.ResolveOverwrite)
+			processAndSave(storageRelated.ResolveOverwrite)
 		}
 	})
 }
@@ -508,11 +522,7 @@ func downloadMyBank(w fyne.Window, state *core.AppState, bank *network.MyBankIte
 		customElements.NewCenterRichText(fmt.Sprintf(core.BankManageConfirmDownloadConfirmMsg, bank.BankName)),
 		func(confirm bool) bool {
 			if confirm {
-				// ✅ 将下载逻辑放入单独的 goroutine，并延迟执行，防止关闭动画覆盖新弹窗
-				go func() {
-					time.Sleep(200 * time.Millisecond) // 等待第一个确认弹窗彻底关闭
-					executeDownloadAndSave(w, state, bank.BankID, bank.BankName, onBack)
-				}()
+				executeDownloadAndSave(w, state, bank.BankID, bank.BankName, onBack)
 			}
 			return true // 立即返回 true，让 Fyne 优先关闭当前的确认弹窗
 		},

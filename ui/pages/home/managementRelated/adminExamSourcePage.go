@@ -3,11 +3,6 @@ package managementRelated
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"sort"
-	"strconv"
-	"strings"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -19,8 +14,13 @@ import (
 	"github.com/gzjjjfree/practice/network"
 	"github.com/gzjjjfree/practice/parser"
 	"github.com/gzjjjfree/practice/storageRelated"
+	"log/slog"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
 )
-
 
 // ==================== Step 1: 题库来源选择 ====================
 
@@ -42,20 +42,26 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 	var localBtn, serverBtn *customElements.CustomButton
 
 	// 本地题库按钮（标识符：localBtn，名称："本地题库"）：点击后弹出本地题库选择对话框，从本地文件加载题库数据供用户选择题目。
-	localBtn = customElements.CreateButton(
-		core.AdminLocalBankBtnLabel,
-		core.BtnLargeWidth, core.BtnLargeHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.AdminButtonStrokeWidth, core.AdminLocalBtnFontSize, true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	localBtn = customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminLocalBankBtnLabel,
+		Width:       core.BtnLargeWidth,
+		Height:      core.BtnLargeHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.AdminButtonStrokeWidth,
+		TextSize:    core.AdminLocalBtnFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			storageDir := storageRelated.GetStorageDir()
 			files, err := os.ReadDir(storageDir)
 			if err != nil {
+				// 弹窗前留痕：存储目录读取失败属于系统故障，必须落日志便于线上诊断。
+				slog.Error("failed to read storage dir for local bank list", "dir", storageDir, "err", err)
 				customElements.ShowCustomInformation(core.AdminErrorText, core.AdminReadFileErrMsg+err.Error(), w)
 				return
 			}
@@ -133,20 +139,21 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 
 			var selDialog dialog.Dialog
 			// 确认选择按钮（标识符：confirmBtn，名称："确认"）：确认选中的本地题库并加载题目数据到本地题库列表中。
-			confirmBtn := customElements.CreateButton(
-				core.AdminConfirmText,
-				core.DialogActionBtnWidth,
-				core.DialogActionBtnHeight,
-				core.HexColor(core.CardBgColor),
-				core.HexColor(core.BtnPrimaryBg),
-				core.HexColor(core.BtnPrimaryBg),
-				core.AdminButtonStrokeWidth,
-				core.AdminDialogBtnFontSize,
-				true, false,
-				fyne.TextAlignCenter, // 👈 居中对齐
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
+			confirmBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        core.AdminConfirmText,
+				Width:       core.DialogActionBtnWidth,
+				Height:      core.DialogActionBtnHeight,
+				TextColor:   core.HexColor(core.CardBgColor),
+				BgColor:     core.HexColor(core.BtnPrimaryBg),
+				StrokeColor: core.HexColor(core.BtnPrimaryBg),
+				StrokeWidth: core.AdminButtonStrokeWidth,
+				TextSize:    core.AdminDialogBtnFontSize,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter, // 👈 居中对齐
+				Wrap:        fyne.TextWrapOff,     // 👈 不换行
+				Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+				OnTapped: func() {
 					if selDialog != nil {
 						selDialog.Hide()
 					}
@@ -158,11 +165,15 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 						filePath := fmt.Sprintf("%s/%s.json", storageDir, key)
 						data, err := storageRelated.ReadFileWithChecksum(filePath)
 						if err != nil {
+							// 弹窗前留痕：组卷读取本地题库文件失败属于系统故障，必须落日志。
+							slog.Error("failed to read local bank file for exam", "file", filePath, "err", err)
 							customElements.ShowCustomInformation(core.AdminErrorText, core.AdminReadFileErrMsg+err.Error(), w)
 							return
 						}
 						var bankData parser.BankData
 						if err := json.Unmarshal(data, &bankData); err != nil {
+							// 弹窗前留痕：组卷解析本地题库文件失败通常意味着文件损坏，必须落日志。
+							slog.Error("failed to parse local bank file for exam", "file", filePath, "err", err)
 							customElements.ShowCustomInformation(core.AdminErrorText, core.AdminParseJSONErrMsg, w)
 							return
 						}
@@ -173,27 +184,30 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 						ws.localQuestions = append(ws.localQuestions, bankQuestions...)
 					}
 					updateSourceSelection(ws, localBtn, serverBtn, w, state)
-				})
+				},
+			})
 
 			// 取消按钮（标识符：cancelBtn，名称："取消"）：关闭本地题库选择对话框，不执行任何加载操作。
-			cancelBtn := customElements.CreateButton(
-				core.AdminCancelText,
-				core.DialogActionBtnWidth,
-				core.DialogActionBtnHeight,
-				core.HexColor(core.TextBodyColor),
-				core.HexColor(core.CardBgColor),
-				core.HexColor(core.BorderLightColor),
-				core.AdminCancelBtnStrokeWidth,
-				core.AdminDialogBtnFontSize,
-				false, false,
-				fyne.TextAlignCenter, // 👈 居中对齐
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
+			cancelBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        core.AdminCancelText,
+				Width:       core.DialogActionBtnWidth,
+				Height:      core.DialogActionBtnHeight,
+				TextColor:   core.HexColor(core.TextBodyColor),
+				BgColor:     core.HexColor(core.CardBgColor),
+				StrokeColor: core.HexColor(core.BorderLightColor),
+				StrokeWidth: core.AdminCancelBtnStrokeWidth,
+				TextSize:    core.AdminDialogBtnFontSize,
+				Bold:        false,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter, // 👈 居中对齐
+				Wrap:        fyne.TextWrapOff,     // 👈 不换行
+				Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+				OnTapped: func() {
 					if selDialog != nil {
 						selDialog.Hide()
 					}
-				})
+				},
+			})
 
 			btnRow := container.NewHBox(cancelBtn, layout.NewSpacer(), confirmBtn)
 			selContent := container.NewVBox(
@@ -207,20 +221,24 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 			selDialog = dialog.NewCustomWithoutButtons(core.AdminSelectLocalBankTitle, selContent, w)
 			selDialog.Show()
 		},
-	)
+	})
 
 	// 服务器题库按钮（标识符：serverBtn，名称："服务器题库"）：点击后弹出服务器题库选择对话框，从服务器加载题库数据。
-	serverBtn = customElements.CreateButton(
-		core.AdminServerBankBtnLabel,
-		core.BtnLargeWidth, core.BtnLargeHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnSecondaryBg),
-		core.HexColor(core.BtnSecondaryBg),
-		core.AdminButtonStrokeWidth, core.AdminLocalBtnFontSize, false, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	serverBtn = customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminServerBankBtnLabel,
+		Width:       core.BtnLargeWidth,
+		Height:      core.BtnLargeHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnSecondaryBg),
+		StrokeColor: core.HexColor(core.BtnSecondaryBg),
+		StrokeWidth: core.AdminButtonStrokeWidth,
+		TextSize:    core.AdminLocalBtnFontSize,
+		Bold:        false,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			// 从服务器获取题库列表
 			state.FetchServerBankList(func(success bool, banks []network.ServerBankItem, msg string) {
 				if !success {
@@ -262,20 +280,21 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 
 				var selDialog dialog.Dialog
 				// 确认选择按钮（标识符：confirmBtn，名称："确认"）：确认选中的服务器题库并下载题目数据。
-				confirmBtn := customElements.CreateButton(
-					core.AdminConfirmText,
-					core.DialogActionBtnWidth,
-					core.DialogActionBtnHeight,
-					core.HexColor(core.CardBgColor),
-					core.HexColor(core.BtnPrimaryBg),
-					core.HexColor(core.BtnPrimaryBg),
-					core.AdminButtonStrokeWidth,
-					core.AdminDialogBtnFontSize,
-					true, false,
-					fyne.TextAlignCenter, // 👈 居中对齐
-					fyne.TextWrapOff,     // 👈 不换行
-					fyne.TextTruncateOff, // 👈 不换行（截断）
-					func() {
+				confirmBtn := customElements.NewButton(customElements.ButtonSpec{
+					Text:        core.AdminConfirmText,
+					Width:       core.DialogActionBtnWidth,
+					Height:      core.DialogActionBtnHeight,
+					TextColor:   core.HexColor(core.CardBgColor),
+					BgColor:     core.HexColor(core.BtnPrimaryBg),
+					StrokeColor: core.HexColor(core.BtnPrimaryBg),
+					StrokeWidth: core.AdminButtonStrokeWidth,
+					TextSize:    core.AdminDialogBtnFontSize,
+					Bold:        true,
+					Disabled:    false,
+					Align:       fyne.TextAlignCenter, // 👈 居中对齐
+					Wrap:        fyne.TextWrapOff,     // 👈 不换行
+					Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+					OnTapped: func() {
 						if selDialog != nil {
 							selDialog.Hide()
 						}
@@ -288,10 +307,12 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 						totalBanks := len(checkedBankIDs)
 
 						for _, bankID := range checkedBankIDs {
-							state.DownloadServerBankForExam(bankID, func(success bool, downloadMsg string) {
-								if success && state.CurrentServerBank != nil {
+							state.DownloadServerBankForExam(bankID, func(success bool, downloadMsg string, bankData *network.ServerBankData) {
+								// 每个下载通过回调拿到自己的数据，不读取共享的当前题库字段：
+								// 其他题库的并发下载不会覆盖/陈旧化当前向导的数据源。
+								if success && bankData != nil {
 									// 将服务器题目数据追加到 ws.serverQuestions
-									for _, sq := range state.CurrentServerBank.Questions {
+									for _, sq := range bankData.Questions {
 										ws.serverQuestions = append(ws.serverQuestions, sq)
 									}
 								} else {
@@ -304,29 +325,33 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 								}
 							})
 						}
+						if totalBanks == 0 {
+							updateSourceSelection(ws, localBtn, serverBtn, w, state)
+						}
 					},
-				)
+				})
 
 				// 取消按钮（标识符：cancelBtn，名称："取消"）：关闭服务器题库选择对话框，不执行任何加载操作。
-				cancelBtn := customElements.CreateButton(
-					core.AdminCancelText,
-					core.DialogActionBtnWidth,
-					core.DialogActionBtnHeight,
-					core.HexColor(core.TextBodyColor),
-					core.HexColor(core.CardBgColor),
-					core.HexColor(core.BorderLightColor),
-					core.AdminCancelBtnStrokeWidth,
-					core.AdminDialogBtnFontSize,
-					false, false,
-					fyne.TextAlignCenter, // 👈 居中对齐
-					fyne.TextWrapOff,     // 👈 不换行
-					fyne.TextTruncateOff, // 👈 不换行（截断）
-					func() {
+				cancelBtn := customElements.NewButton(customElements.ButtonSpec{
+					Text:        core.AdminCancelText,
+					Width:       core.DialogActionBtnWidth,
+					Height:      core.DialogActionBtnHeight,
+					TextColor:   core.HexColor(core.TextBodyColor),
+					BgColor:     core.HexColor(core.CardBgColor),
+					StrokeColor: core.HexColor(core.BorderLightColor),
+					StrokeWidth: core.AdminCancelBtnStrokeWidth,
+					TextSize:    core.AdminDialogBtnFontSize,
+					Bold:        false,
+					Disabled:    false,
+					Align:       fyne.TextAlignCenter, // 👈 居中对齐
+					Wrap:        fyne.TextWrapOff,     // 👈 不换行
+					Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+					OnTapped: func() {
 						if selDialog != nil {
 							selDialog.Hide()
 						}
 					},
-				)
+				})
 
 				btnRow := container.NewHBox(cancelBtn, layout.NewSpacer(), confirmBtn)
 				selContent := container.NewVBox(
@@ -341,9 +366,9 @@ func buildSourcePage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSta
 				selDialog.Show()
 			})
 		},
-	)
+	})
 
-	sourceTitle := customElements.CreateLabel(core.AdminSourcePageTitle, core.HexColor(core.TextPrimaryColor), core.FontSizeMedium, true, true, false)
+	sourceTitle := customElements.CreateLabel(core.AdminSourcePageTitle, core.HexColor(core.TextPrimaryColor), core.FontSizeMedium, true, true)
 	sourceHint := canvas.NewText(core.AdminSourceHint, core.HexColor(core.TextSecondaryColor))
 	sourceHint.TextSize = core.FontSizeSmall
 	sourceHint.Alignment = fyne.TextAlignCenter

@@ -114,7 +114,7 @@ func (m *MockAPIClient) FetchAllUsers(limit, offset int) ([]network.UserItem, in
 func (m *MockAPIClient) FetchBanksList(bankName, category string, limit, offset int) ([]network.BankItem, int, error) {
 	return nil, 0, nil
 }
-func (m *MockAPIClient) CreateBank(req network.CreateBankReq) (int, error) { return 0, nil }
+func (m *MockAPIClient) CreateBank(req network.CreateBankReq) (int, error)  { return 0, nil }
 func (m *MockAPIClient) DeleteBank(displayName, ownerUsername string) error { return nil }
 func (m *MockAPIClient) FetchTemplates(limit, offset int) ([]network.TemplateItem, int, error) {
 	return nil, 0, nil

@@ -2,9 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"sort"
-	"strings"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -12,8 +9,10 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"sort"
+	"strings"
+	"time"
 )
-
 
 // ==================== Step 5: 目标用户选择 ====================
 
@@ -71,153 +70,153 @@ func buildUserSelectPage(ws *AdminExamCreateState, state *core.AppState) fyne.Ca
 	ws.userVBox.Add(loadingText)
 
 	state.FetchAllUsers(func(success bool, users []network.UserItem, total int, msg string) {
-			ws.userVBox.Objects = nil
+		ws.userVBox.Objects = nil
 
-			if !success {
-				customElements.ShowCustomInformation(core.AdminErrorText, msg, nil)
-				ws.userVBox.Refresh()
-				return
+		if !success {
+			customElements.ShowCustomInformation(core.AdminErrorText, msg, nil)
+			ws.userVBox.Refresh()
+			return
+		}
+
+		var admins []network.UserItem
+		for _, user := range users {
+			if user.Role == "admin" || user.Role == "superadmin" {
+				admins = append(admins, user)
 			}
+		}
 
-			var admins []network.UserItem
-			for _, user := range users {
-				if user.Role == "admin" || user.Role == "superadmin" {
-					admins = append(admins, user)
-				}
+		adminUsersMap := make(map[string][]network.UserItem)
+		var orphanUsers []network.UserItem
+
+		for _, user := range users {
+			if user.Role == "admin" || user.Role == "superadmin" {
+				continue
 			}
-
-			adminUsersMap := make(map[string][]network.UserItem)
-			var orphanUsers []network.UserItem
-
-			for _, user := range users {
-				if user.Role == "admin" || user.Role == "superadmin" {
-					continue
-				}
-				adminName := user.CreatedByUsername
-				if adminName == "" {
-					for _, admin := range admins {
-						if admin.UserID == user.CreatedBy {
-							adminName = admin.Username
-							break
-						}
+			adminName := user.CreatedByUsername
+			if adminName == "" {
+				for _, admin := range admins {
+					if admin.UserID == user.CreatedBy {
+						adminName = admin.Username
+						break
 					}
 				}
-				if adminName != "" {
-					adminUsersMap[adminName] = append(adminUsersMap[adminName], user)
-				} else {
-					orphanUsers = append(orphanUsers, user)
-				}
 			}
-
-			if len(admins) == 0 && len(orphanUsers) == 0 {
-				noData := canvas.NewText(core.AdminNoUsersAvailableMsg, core.HexColor(core.TextMutedColor))
-				noData.Alignment = fyne.TextAlignCenter
-				ws.userVBox.Add(noData)
-				ws.userVBox.Refresh()
-				return
+			if adminName != "" {
+				adminUsersMap[adminName] = append(adminUsersMap[adminName], user)
+			} else {
+				orphanUsers = append(orphanUsers, user)
 			}
+		}
 
-			for _, admin := range admins {
-				adminItem := admin
-				subUsers := adminUsersMap[adminItem.Username]
+		if len(admins) == 0 && len(orphanUsers) == 0 {
+			noData := canvas.NewText(core.AdminNoUsersAvailableMsg, core.HexColor(core.TextMutedColor))
+			noData.Alignment = fyne.TextAlignCenter
+			ws.userVBox.Add(noData)
+			ws.userVBox.Refresh()
+			return
+		}
 
-				var subUserCbs []*widget.Check
+		for _, admin := range admins {
+			adminItem := admin
+			subUsers := adminUsersMap[adminItem.Username]
 
-				adminCb := widget.NewCheck(core.IconUserPrefix+adminItem.Username, nil)
-				adminCb.SetChecked(ws.selectedUsers[adminItem.UserID])
+			var subUserCbs []*widget.Check
 
-				subUsersContainer := container.NewVBox()
-				subUsersContainer.Hide()
+			adminCb := widget.NewCheck(core.IconUserPrefix+adminItem.Username, nil)
+			adminCb.SetChecked(ws.selectedUsers[adminItem.UserID])
 
-				for _, user := range subUsers {
-					uItem := user
-					userCb := widget.NewCheck(core.IconSubUserPrefix+uItem.Username, func(checked bool) {
-						if checked {
-							ws.selectedUsers[uItem.UserID] = true
-						} else {
-							delete(ws.selectedUsers, uItem.UserID)
-						}
-						updateTitle()
-						// 刷新确认推送页状态
-						if ws.confirmPageRefreshFunc != nil {
-							ws.confirmPageRefreshFunc()
-						}
-					})
-					userCb.SetChecked(ws.selectedUsers[uItem.UserID])
-					subUserCbs = append(subUserCbs, userCb)
-					subUsersContainer.Add(userCb)
-				}
+			subUsersContainer := container.NewVBox()
+			subUsersContainer.Hide()
 
-				adminCb.OnChanged = func(checked bool) {
+			for _, user := range subUsers {
+				uItem := user
+				userCb := widget.NewCheck(core.IconSubUserPrefix+uItem.Username, func(checked bool) {
 					if checked {
-						ws.selectedUsers[adminItem.UserID] = true
+						ws.selectedUsers[uItem.UserID] = true
 					} else {
-						delete(ws.selectedUsers, adminItem.UserID)
-					}
-					for i, u := range subUsers {
-						subUserCbs[i].SetChecked(checked)
-						if checked {
-							ws.selectedUsers[u.UserID] = true
-						} else {
-							delete(ws.selectedUsers, u.UserID)
-						}
+						delete(ws.selectedUsers, uItem.UserID)
 					}
 					updateTitle()
 					// 刷新确认推送页状态
 					if ws.confirmPageRefreshFunc != nil {
 						ws.confirmPageRefreshFunc()
 					}
-				}
+				})
+				userCb.SetChecked(ws.selectedUsers[uItem.UserID])
+				subUserCbs = append(subUserCbs, userCb)
+				subUsersContainer.Add(userCb)
+			}
 
-				var toggleBtn *widget.Button
-				if len(subUsers) > 0 {
-					toggleBtn = widget.NewButton(core.AdminToggleIconDown, nil)
-					toggleBtn.Importance = widget.LowImportance
-					toggleBtn.OnTapped = func() {
-						if subUsersContainer.Visible() {
-							subUsersContainer.Hide()
-							toggleBtn.SetText(core.AdminToggleIconDown)
-						} else {
-							subUsersContainer.Show()
-							toggleBtn.SetText(core.AdminToggleIconUp)
-						}
-					}
+			adminCb.OnChanged = func(checked bool) {
+				if checked {
+					ws.selectedUsers[adminItem.UserID] = true
 				} else {
-					toggleBtn = widget.NewButton(core.BankManageToggleIconDisabled, nil)
-					toggleBtn.Disable()
+					delete(ws.selectedUsers, adminItem.UserID)
 				}
-
-				adminRow := container.NewBorder(nil, nil, adminCb, toggleBtn)
-				ws.userVBox.Add(container.NewVBox(adminRow, subUsersContainer))
-				ws.userVBox.Add(container.NewGridWrap(fyne.NewSize(1, 4)))
-			}
-
-			if len(orphanUsers) > 0 {
-				orphanTitle := widget.NewLabel(core.AdminOtherUsersLabel)
-				orphanTitle.TextStyle = fyne.TextStyle{Bold: true}
-				ws.userVBox.Add(orphanTitle)
-
-				for _, user := range orphanUsers {
-					uItem := user
-					userCb := widget.NewCheck(core.IconUserPrefix+uItem.Username, func(checked bool) {
-						if checked {
-							ws.selectedUsers[uItem.UserID] = true
-						} else {
-							delete(ws.selectedUsers, uItem.UserID)
-						}
-						updateTitle()
-						// 刷新确认推送页状态
-						if ws.confirmPageRefreshFunc != nil {
-							ws.confirmPageRefreshFunc()
-						}
-					})
-					userCb.SetChecked(ws.selectedUsers[uItem.UserID])
-					ws.userVBox.Add(userCb)
+				for i, u := range subUsers {
+					subUserCbs[i].SetChecked(checked)
+					if checked {
+						ws.selectedUsers[u.UserID] = true
+					} else {
+						delete(ws.selectedUsers, u.UserID)
+					}
+				}
+				updateTitle()
+				// 刷新确认推送页状态
+				if ws.confirmPageRefreshFunc != nil {
+					ws.confirmPageRefreshFunc()
 				}
 			}
 
-			ws.userVBox.Refresh()
-		})
+			var toggleBtn *widget.Button
+			if len(subUsers) > 0 {
+				toggleBtn = widget.NewButton(core.AdminToggleIconDown, nil)
+				toggleBtn.Importance = widget.LowImportance
+				toggleBtn.OnTapped = func() {
+					if subUsersContainer.Visible() {
+						subUsersContainer.Hide()
+						toggleBtn.SetText(core.AdminToggleIconDown)
+					} else {
+						subUsersContainer.Show()
+						toggleBtn.SetText(core.AdminToggleIconUp)
+					}
+				}
+			} else {
+				toggleBtn = widget.NewButton(core.BankManageToggleIconDisabled, nil)
+				toggleBtn.Disable()
+			}
+
+			adminRow := container.NewBorder(nil, nil, adminCb, toggleBtn)
+			ws.userVBox.Add(container.NewVBox(adminRow, subUsersContainer))
+			ws.userVBox.Add(container.NewGridWrap(fyne.NewSize(1, 4)))
+		}
+
+		if len(orphanUsers) > 0 {
+			orphanTitle := widget.NewLabel(core.AdminOtherUsersLabel)
+			orphanTitle.TextStyle = fyne.TextStyle{Bold: true}
+			ws.userVBox.Add(orphanTitle)
+
+			for _, user := range orphanUsers {
+				uItem := user
+				userCb := widget.NewCheck(core.IconUserPrefix+uItem.Username, func(checked bool) {
+					if checked {
+						ws.selectedUsers[uItem.UserID] = true
+					} else {
+						delete(ws.selectedUsers, uItem.UserID)
+					}
+					updateTitle()
+					// 刷新确认推送页状态
+					if ws.confirmPageRefreshFunc != nil {
+						ws.confirmPageRefreshFunc()
+					}
+				})
+				userCb.SetChecked(ws.selectedUsers[uItem.UserID])
+				ws.userVBox.Add(userCb)
+			}
+		}
+
+		ws.userVBox.Refresh()
+	})
 
 	content := container.NewVBox(titleLabel, ws.userScroll)
 	return container.NewPadded(content)
@@ -250,21 +249,43 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 	// 保存刷新函数到状态中
 	ws.confirmPageRefreshFunc = refreshConfirmPage
 
+	// 未选择目标用户：直接返回，避免创建永远不会展示的推送按钮（死 widget）。
+	if len(ws.selectedUsers) < 1 {
+		noUsersData := canvas.NewText(core.AdminUsersNotSetdMsg, core.HexColor(core.TextMutedColor))
+		noUsersData.Alignment = fyne.TextAlignCenter
+		noUsersData.TextSize = 30
+		return container.NewPadded(container.NewCenter(
+			noUsersData,
+		))
+	}
+
+	title := canvas.NewText(core.AdminConfirmPushTitle, core.HexColor(core.TextPrimaryColor))
+	title.TextSize = core.AdminConfirmTitleFontSize
+	title.TextStyle = fyne.TextStyle{Bold: true}
+	title.Alignment = fyne.TextAlignCenter
+
 	// 创建推送按钮（标识符：ws.createBtn，名称："创建推送"）：验证所有考试参数和选题状态，调用接口创建考试并推送到目标用户。
-	ws.createBtn = customElements.CreateButton(
-		core.AdminCreatePushBtnText,
-		core.CreatePushBtnWidth, core.CreatePushBtnHeight,
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.CreatePushBtnStrokeWidth,
-		core.CreatePushBtnFontSize,
-		true,
-		false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	ws.createBtn = customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminCreatePushBtnText,
+		Width:       core.CreatePushBtnWidth,
+		Height:      core.CreatePushBtnHeight,
+		TextColor:   core.HexColor(core.BtnPrimaryBg),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.CreatePushBtnStrokeWidth,
+		TextSize:    core.CreatePushBtnFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
+			// 参数页控件仅在选择题库来源并重建参数页后创建；异常路径下
+			// （如全零题型分布模板绕过来源选择即选用户）可能为 nil，先统一判空。
+			if ws.nameEntry == nil || ws.durationEntry == nil || ws.startTimeLbl == nil || ws.endTimeLbl == nil {
+				customElements.ShowCustomInformation(core.AdminErrorText, core.AdminParamsNotSetMsg, w)
+				return
+			}
 			if ws.nameEntry.Text == "" {
 				customElements.ShowCustomInformation(core.AdminInfoText, core.AdminNameRequiredErr, nil)
 				return
@@ -388,25 +409,18 @@ func buildConfirmPage(ws *AdminExamCreateState, w fyne.Window, state *core.AppSt
 				}
 			})
 		},
-	)
+	})
 
-	title := canvas.NewText(core.AdminConfirmPushTitle, core.HexColor(core.TextPrimaryColor))
-	title.TextSize = core.AdminConfirmTitleFontSize
-	title.TextStyle = fyne.TextStyle{Bold: true}
-	title.Alignment = fyne.TextAlignCenter
-
-	if len(ws.selectedUsers) < 1 {
-		noUsersData := canvas.NewText(core.AdminUsersNotSetdMsg, core.HexColor(core.TextMutedColor))
-		noUsersData.Alignment = fyne.TextAlignCenter
-		noUsersData.TextSize = 30
-		return container.NewPadded(container.NewCenter(
-			noUsersData,
-		))
+	// 摘要读取考试名称：优先取输入框，未创建时回退状态字段，
+	// 避免异常路径（如全零题型分布模板绕过来源选择）下 nil 解引用。
+	examName := ws.examName
+	if ws.nameEntry != nil {
+		examName = ws.nameEntry.Text
 	}
 
 	summaryItems := []string{
-		"考试名称: " + ws.nameEntry.Text,
-		"题目数量: " + fmt.Sprintf("%d", len(ws.selectedQIDs)),
+		"考试名称: " + examName,
+		"题目数量: " + fmt.Sprintf("%d", countSelectedQuestions(ws.selectedQIDs)),
 		"考试时间: " + fmt.Sprintf("%d 分钟", ws.durationMin),
 		"目标用户: " + fmt.Sprintf("%d 人", len(ws.selectedUsers)),
 	}

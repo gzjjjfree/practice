@@ -2,8 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"strings"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -11,8 +9,9 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"strings"
+	"time"
 )
-
 
 // ==================== Step 2: 筛选条件 ====================
 
@@ -51,7 +50,7 @@ func buildQuestionSelectPage(ws *AdminExamCreateState) fyne.CanvasObject {
 	typeOrder := []string{"单选题", "多选题", "判断题", "填空题", "问答题"}
 	var checkObjs []fyne.CanvasObject
 	checkBoxes := make(map[string]*widget.Check)
-	throttledRefresh := throttleFunc(func() {
+	throttledRefresh := throttleFuncWithTrailing(func() {
 		refreshQuestionList(ws)
 	}, 150*time.Millisecond)
 
@@ -85,22 +84,26 @@ func buildQuestionSelectPage(ws *AdminExamCreateState) fyne.CanvasObject {
 	filterBox := container.NewGridWrap(fyne.NewSize(130, core.LayoutSpacingH20), checkObjs...)
 
 	// 随机填满按钮（标识符：randomFillBtn，名称："🎲 随机填满"）：一键随机填满各题型所需数量。
-	randomFillBtn := customElements.CreateButton(
-		"🎲 随机填满",
-		110, 32,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1, 14, true, false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		throttleFunc(func() {
+	randomFillBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "🎲 随机填满",
+		Width:       110,
+		Height:      32,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1,
+		TextSize:    14,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: throttleFunc(func() {
 			randomFillQuestions(ws)
 			refreshQuestionList(ws)
 			updateQuestionSelectTitle(ws)
 		}, 200*time.Millisecond),
-	)
+	})
 
 	filterRow := container.NewBorder(nil, nil, filterBox, randomFillBtn)
 
@@ -234,7 +237,7 @@ func renderLocalQuestions(ws *AdminExamCreateState) {
 //
 // 功能说明：
 // 从服务器题库中过滤题目，并按题型分组渲染题目卡片列表到UI容器中。
-// 仅显示模板配置中所需数量大于0的题型对应的题目。
+// 与本地来源一致，仅按当前题型筛选框（questionFilterTypes）过滤显示。
 //
 // 输入参数：
 //   - ws: *AdminExamCreateState，管理员考试创建状态对象。
@@ -246,14 +249,6 @@ func renderServerQuestions(ws *AdminExamCreateState) {
 
 	for _, q := range ws.serverQuestions {
 		localQ := serverQuestionToLocal(&q)
-		// 题型按规范化后的中文 UI 题型匹配（服务器线格式为英文，typeCounts key 为中文）。
-		required := 0
-		if ws.typeCounts != nil {
-			required = ws.typeCounts[localQ.Type]
-		}
-		if required == 0 {
-			continue
-		}
 		groupedMap[localQ.Type] = append(groupedMap[localQ.Type], *localQ)
 	}
 
@@ -303,20 +298,24 @@ func renderServerQuestions(ws *AdminExamCreateState) {
 func buildTemplateSelectBtn(ws *AdminExamCreateState, state *core.AppState, w fyne.Window) *customElements.CustomButton {
 	// 模板选择按钮（标识符：返回的自定义按钮对象，名称："选择模板"）：点击后弹出模板选择对话框，从服务器获取可用模板列表及详情供用户选择。
 
-	return customElements.CreateButton(
-		core.AdminTemplateBtnText,
-		core.BtnMediumWideWidth, core.BtnMediumWideHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnSuccessBg),
-		core.HexColor(core.BtnSuccessStroke),
-		1, core.AdminConfirmBtnFontSize, true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	return customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminTemplateBtnText,
+		Width:       core.BtnMediumWideWidth,
+		Height:      core.BtnMediumWideHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnSuccessBg),
+		StrokeColor: core.HexColor(core.BtnSuccessStroke),
+		StrokeWidth: 1,
+		TextSize:    core.AdminConfirmBtnFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			showTemplateSelectDialog(ws, state, w)
 		},
-	)
+	})
 }
 
 // tplInfo 模板选择对话框的展示单元。
@@ -381,7 +380,7 @@ func showTemplateSelectDialog(ws *AdminExamCreateState, state *core.AppState, w 
 		}
 
 		if len(templates) == 0 {
-			customElements.ShowCustomInformation(core.AdminErrorText, core.AdminNoQuestionsAvailableMsg, w)
+			customElements.ShowCustomInformation(core.AdminErrorText, core.AdminNoTemplatesMsg, w)
 			return
 		}
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,48 +34,32 @@ type Question struct {
 
 // Option 表示题目的一个选项，包含字母标签和文本内容。
 type Option struct {
-	Label string // A, B, C, D
+	Label string // 选项标签，见 OptionLabels（A–L）
 	Text  string
 }
 
-// AppState 维护全局状态和练习会话的状态。
-type AppState struct {
-	Questions   []Question
-	CurrentList []Question
-	Index       int
-	UserAnswers map[string][]string
-	Submitted   map[string]bool
-	Title       string // 当前的练习模式名称 (如："顺序练习-全部题目", "错题练习-单选题")
+// OptionLabels 是全链路统一的选项标签集合（A–L，共 12 个），与 parser.OptionLabels
+// 同源（唯一权威定义在 parser 包）。UI 添加/编辑/保存、判分拆分与导出均引用此列表，
+// 避免各环节上限不一致导致 J–L 选项或答案被静默丢弃。只读，不得修改。
+var OptionLabels = parser.OptionLabels
 
-	// ======= 维护本地文件状态的字段 =======
-	CurrentStorageKey string   // 当前激活题库的 Key
-	CurrentFileName   string   // 当前激活题库的显示名称
-	StoredFiles       []string // 已导入的文件 Key 列表
+// ==================== 全局状态：分组子结构 ====================
+//
+// AppState 是全局状态的组合根：按职责域以匿名嵌入聚合各子结构，字段与方法
+// 全部提升（state.IsLoggedIn、state.MovePracticeIndex 等访问方式不变）。
+// 每个子结构拥有本域字段与本域关联的锁，所有权与并发边界按组明确。
+//
+// 全局锁序约定（跨包统一遵守，见 storageRelated 各落盘/加载函数）：
+//   - PracticeState.ModeMu 先于 PracticeState.PracticeRecordsMu 获取；
+//   - BankState.SetsMu 独立加锁，不与 ModeMu 嵌套
+//     （参见 AppState.Logout / AppState.ResetPracticeSession /
+//     storageRelated.InvalidateQuestionRecord）。
 
-	// ✨ 当前题库的错题和收藏索引集（使用 map 方便在 UI 中 O(1) 复杂度查询）
-	// SetsMu 保护 WrongSet/FavSet 的并发读写：UI 线程与后台保存/加载协程均会访问。
-	SetsMu   sync.Mutex
-	WrongSet map[string]bool // key 为 Question.ID
-	FavSet   map[string]bool // key 为 Question.ID
-
-	// ✨ 本次练习的核心统计字段
-	ModeRecords     map[string]map[string]string // ✨ 所有模式的答题记录总集
-	PracticeRecords map[string]string            // 本次练习的详细答题记录。key: Question.ID, value: 已答选项(如"A") 或 "null"表示未答
-
-	ModeIndices map[string]int // 用于独立保存每个模式的答题进度 (题号索引)
-
-	// ✨ PracticeRecords 数据竞争保护
-	PracticeRecordsMu sync.Mutex
-
-	// ModeMu 保护 mode 身份字段（Title/ModeIndices/ModeRecords 及 PracticeRecords 引用交换）。
-	// UI 线程模式切换与防抖后台保存协程均会访问；锁序约定：先 ModeMu 后 PracticeRecordsMu。
-	ModeMu sync.Mutex
-
-	// ✨ 搜索页防抖 Timer，页面切换时取消以避免访问过期状态
-	ActiveSearchTimer *time.Timer
-	SearchGeneration  int // 每次输入递增，timer 回调检查是否匹配当前代
-
-	// ======= 用户认证相关字段 =======
+// AuthState 用户认证与会话状态。
+// 所有权：登录/登出、Token 生命周期与 API 依赖（APIClient/TokenStorage）。
+// 并发约定：所有字段仅在 Fyne UI 主线程读写——后台 API 回调一律经
+// dispatchUI 派回 UI 线程后再写入，故本组不设锁。
+type AuthState struct {
 	IsLoggedIn   bool                  // 是否已登录
 	Role         string                // 用户角色 ("superadmin"/"admin"/"user")
 	IsAdmin      bool                  // 是否为管理员（admin 或 superadmin）
@@ -82,65 +67,145 @@ type AppState struct {
 	Username     string                // 用户名
 	APIClient    APIClientInterface    // API客户端接口（支持依赖注入与 Mock 测试）
 	TokenStorage TokenStorageInterface // Token存储接口（支持依赖注入与 Mock 测试）
+}
 
-	// ======= 服务器题库相关字段 =======
-	ServerBanks       []network.ServerBankItem // 服务器题库列表
-	CurrentServerBank *network.ServerBankData  // 当前下载的服务器题库
+// BankState 本地题库文件与服务器题库状态。
+// 所有权：当前题库标识（Key/显示名/已导入列表）、服务器题库列表、
+// 以及当前题库的错题/收藏索引集（影子文件 {CurrentFileName}_错题集.json /
+// _收藏集.json，使用 map 方便 UI 中 O(1) 查询）。
+// 并发约定：WrongSet/FavSet 由 SetsMu 保护并发读写（UI 线程与后台保存/加载
+// 协程均会访问）；其余字段仅在 UI 主线程读写，不设锁。
+type BankState struct {
+	CurrentStorageKey string   // 当前激活题库的 Key
+	CurrentFileName   string   // 当前激活题库的显示名称
+	StoredFiles       []string // 已导入的文件 Key 列表
 
-	// ======= 考试模式相关字段 =======
-	ExamSessionID string            // 当前考试会话ID
-	ExamAnswers   map[string]string // 考试答案记录 (question_id -> answer)
+	// SetsMu 保护 WrongSet/FavSet 的并发读写：UI 线程与后台保存/加载协程均会访问。
+	SetsMu   sync.Mutex
+	WrongSet map[string]bool // key 为 Question.ID
+	FavSet   map[string]bool // key 为 Question.ID
 
-	// ======= 管理员推送考试相关字段 =======
+	ServerBanks []network.ServerBankItem // 服务器题库列表
+}
+
+// PracticeState 练习会话状态：题目列表、导航索引、模式标识与答题记录。
+// 所有权：练习/错题/收藏等会话数据及其落盘快照（ModeRecords/ModeIndices），
+// 以及搜索页防抖状态。
+// 并发约定：
+//   - ModeMu 保护 mode 身份字段（Title/ModeIndices/ModeRecords 及
+//     PracticeRecords 引用交换）以及导航索引 Index：上一题/下一题、题目导航
+//     弹窗跳转、滑动翻页与答对后自动跳转的边界检查和自增自减均在本锁内进行
+//     （统一走 MovePracticeIndex / SetPracticeIndex）。删除/替换当前列表用
+//     ReplaceCurrentList 在同一把锁下原子完成替换与 Index 收敛；已持有 ModeMu
+//     的调用方（如 showTypeSelection 模式切换）使用 Get/SetPracticeIndexLocked。
+//     不要在锁内做落盘或 UI 刷新。
+//   - PracticeRecordsMu 仅保护 PracticeRecords 答题记录 map 的并发读写
+//     （含与 ModeRecords[Title] 的引用交换）。导航索引 Index 不由本锁保护，见 ModeMu。
+//   - 锁序：先 ModeMu 后 PracticeRecordsMu。
+//   - UserAnswers/Submitted 仅在 UI 主线程读写，不设锁。
+//   - Questions 仅在 UI 主线程读写，不设锁；题目编辑/新增路径（correct.go
+//     ExecuteSave/saveNewQuestion）的原位替换与追加在 ModeMu 内与 CurrentList
+//     一同完成，保持与 CurrentList 变更的互斥。
+//   - CurrentList 必须与 Questions 保持独立切片，严禁别名赋值共享底层数组
+//     （见 showTypeSelection 筛选路径与 correct.go ExecuteSave）。CurrentList
+//     的变更（整体替换/追加/原位替换）必须在 ModeMu 内完成：整体替换走
+//     ReplaceCurrentList（原子替换 + Index 收敛），ExecuteSave/saveNewQuestion
+//     的原位替换/追加同在此锁内，showTypeSelection 筛选替换在已持有的 ModeMu
+//     内完成；UI 主线程读取无需加锁。后台自动跳转协程经 MovePracticeIndex
+//     在 ModeMu 内读取 len(CurrentList)/Index，锁外变更会与其竞争。
+type PracticeState struct {
+	Questions   []Question // 当前题库全量题目
+	CurrentList []Question // 当前筛选视图的题目列表（与 Questions 独立切片，禁止别名赋值）
+	Index       int        // 导航索引（ModeMu 保护，禁止直接触碰；走 Move/SetPracticeIndex、ReplaceCurrentList/SetPracticeSession，已持锁时用 *Locked 变体）
+	Title       string     // 当前的练习模式名称 (如："顺序练习-全部题目", "错题练习-单选题")
+
+	UserAnswers map[string][]string // 本次会话的临时作答选择
+	Submitted   map[string]bool     // 已提交标记
+
+	ModeRecords     map[string]map[string]string // 所有模式的答题记录总集
+	PracticeRecords map[string]string            // 本次练习的详细答题记录。key: Question.ID, value: 已答选项(如"A") 或 "null"表示未答
+	ModeIndices     map[string]int               // 用于独立保存每个模式的答题进度 (题号索引)
+
+	ModeMu            sync.Mutex
+	PracticeRecordsMu sync.Mutex
+
+	// 搜索页防抖 Timer，页面切换时取消以避免访问过期状态
+	ActiveSearchTimer *time.Timer
+	SearchGeneration  int // 每次输入递增，timer 回调检查是否匹配当前代
+}
+
+// ExamState 考试会话状态：当前考试会话与"我的考试"列表。
+// 所有权：考试作答流程（开始/暂停/提交/草稿续答）的数据。
+// 并发约定：仅在 UI 主线程读写（StartMyExam/LoadMyExams 等后台回调经
+// dispatchUI 派发），不设锁。
+type ExamState struct {
+	ExamSessionID string               // 当前考试会话ID
+	ExamAnswers   map[string]string    // 考试答案记录 (question_id -> answer)
+	MyExams       []network.MyExamItem // 当前用户的考试列表
+}
+
+// AdminState 管理员推送考试与用户管理临时状态。
+// 所有权：推送考试的选人/选题/建模板流程的界面草稿数据。
+// 并发约定：仅在 UI 主线程读写，不设锁。
+type AdminState struct {
 	AvailableUsers      []network.UserItem       // 可选推送的用户列表
 	SelectedUserIDs     map[int]bool             // 已选中的目标用户 ID
 	SelectedQuestionIDs map[string]bool          // 已勾选的题目 ID（用于推送考试）
 	ExamTemplateName    string                   // 当前正在创建的考试名称
 	LocalQuestionPool   []Question               // 本地题库题目池（筛选用）
 	ServerQuestionPool  []network.ServerQuestion // 服务器题库题目池（筛选用）
+}
 
-	// ======= 我的考试相关字段 =======
-	MyExams []network.MyExamItem // 当前用户的考试列表
+// AppState 全局状态组合根：以匿名嵌入聚合各职责域子结构，字段与方法提升，
+// 既有 state.Field / state.Method 访问方式保持不变。Window 为 UI 壳字段
+// （当前窗口，用于显示自定义对话框），不属于任何业务分组。
+type AppState struct {
+	AuthState
+	BankState
+	PracticeState
+	ExamState
+	AdminState
 
-	// ======= UI 相关字段 =======
 	Window fyne.Window // 当前窗口，用于显示自定义对话框
 }
 
 // NewAppState creates a fully-initialized AppState with all maps/slices ready to use.
 // It initializes default APIClient and TokenStorage implementations.
 func NewAppState() *AppState {
-	return &AppState{
-		UserAnswers:         make(map[string][]string),
-		Submitted:           make(map[string]bool),
-		ModeRecords:         make(map[string]map[string]string),
-		PracticeRecords:     make(map[string]string),
-		WrongSet:            make(map[string]bool),
-		FavSet:              make(map[string]bool),
-		ModeIndices:         make(map[string]int),
-		ExamAnswers:         make(map[string]string),
-		SelectedUserIDs:     make(map[int]bool),
-		SelectedQuestionIDs: make(map[string]bool),
-		APIClient:           network.NewAPIClient(),
-		TokenStorage:        network.NewTokenStorage(),
-	}
+	return newAppState(network.NewAPIClient(), network.NewTokenStorage())
 }
 
 // NewAppStateWithDeps creates an AppState with injected dependencies for testing.
 // This allows passing mock implementations of APIClientInterface and TokenStorageInterface.
 func NewAppStateWithDeps(apiClient APIClientInterface, tokenStorage TokenStorageInterface) *AppState {
+	return newAppState(apiClient, tokenStorage)
+}
+
+// newAppState 按分组初始化 AppState 的全部 map 字段；依赖注入点仅在 AuthState。
+func newAppState(apiClient APIClientInterface, tokenStorage TokenStorageInterface) *AppState {
 	return &AppState{
-		UserAnswers:         make(map[string][]string),
-		Submitted:           make(map[string]bool),
-		ModeRecords:         make(map[string]map[string]string),
-		PracticeRecords:     make(map[string]string),
-		WrongSet:            make(map[string]bool),
-		FavSet:              make(map[string]bool),
-		ModeIndices:         make(map[string]int),
-		ExamAnswers:         make(map[string]string),
-		SelectedUserIDs:     make(map[int]bool),
-		SelectedQuestionIDs: make(map[string]bool),
-		APIClient:           apiClient,
-		TokenStorage:        tokenStorage,
+		AuthState: AuthState{
+			APIClient:    apiClient,
+			TokenStorage: tokenStorage,
+		},
+		BankState: BankState{
+			WrongSet: make(map[string]bool),
+			FavSet:   make(map[string]bool),
+		},
+		PracticeState: PracticeState{
+			UserAnswers:     make(map[string][]string),
+			Submitted:       make(map[string]bool),
+			ModeRecords:     make(map[string]map[string]string),
+			PracticeRecords: make(map[string]string),
+			ModeIndices:     make(map[string]int),
+		},
+		ExamState: ExamState{
+			ExamAnswers: make(map[string]string),
+		},
+		AdminState: AdminState{
+			SelectedUserIDs:     make(map[int]bool),
+			SelectedQuestionIDs: make(map[string]bool),
+		},
 	}
 }
 
@@ -161,10 +226,17 @@ func hasServerErrorCode(err error) bool {
 
 // handleServerErrorCode 当服务器返回业务错误码（code != 0）时，显示错误信息。
 // 返回 true 表示已处理（已显示对话框），调用方应返回。
-// 返回 false 表示不是服务器业务错误，调用方应继续处理。
+// 返回 false 表示未处理（不是服务器业务错误、窗口为空、或弹窗函数未接线），
+// 调用方应继续处理——HandleAPIError 会回退到 failCallback 向用户报告失败。
+// 不变量：绝不在未实际显示任何对话框的情况下返回 true，避免业务错误被静默吞掉。
 func handleServerErrorCode(err error, msgPrefix string, w fyne.Window) bool {
 	var apiErr *network.APIError
 	if !errors.As(err, &apiErr) || apiErr.Code == 0 || w == nil {
+		return false
+	}
+	if showCustomConfirm == nil {
+		// 弹窗函数未接线（未调用 SetShowCustomConfirm）：返回 false，
+		// 由 HandleAPIError 回退到 failCallback，确保错误不被静默吞掉。
 		return false
 	}
 
@@ -172,9 +244,10 @@ func handleServerErrorCode(err error, msgPrefix string, w fyne.Window) bool {
 	if msg == "" {
 		msg = "操作失败"
 	}
-	if showCustomConfirm != nil {
-		showCustomConfirm(msgPrefix, msg, func(yes bool) {}, w)
-	}
+	// 弹窗前留痕：服务器业务错误（code != 0）经此弹窗提示用户。
+	// 记录操作名/错误码/服务器消息，便于线上诊断（UI 层弹窗本身不落日志）。
+	slog.Warn("server business error shown to user", "action", msgPrefix, "code", apiErr.Code, "serverMsg", apiErr.Message)
+	showCustomConfirm(msgPrefix, msg, func(yes bool) {}, w)
 	return true
 }
 
@@ -189,6 +262,9 @@ func (state *AppState) HandleAPIError(err error, actionName string, failCallback
 	if handleServerErrorCode(err, actionName, state.Window) {
 		return true
 	}
+	// 弹窗前留痕：非服务器业务错误（网络/解析/本地等）在此统一记录，
+	// 随后经 failCallback 由 UI 弹窗提示用户；UI 层弹窗本身不落日志。
+	slog.Error("API operation failed, reported to user", "action", actionName, "err", err)
 	if failCallback != nil {
 		failCallback(actionName + "失败: " + err.Error())
 	}
@@ -253,10 +329,14 @@ func doAPIRequestVoid(
 	}()
 }
 
-// showCustomConfirm 用于显示确认对话框的函数（由初始化时设置）
+// showCustomConfirm 用于显示错误/确认对话框的函数（由初始化时调用 SetShowCustomConfirm 设置）。
+// 未设置（nil）时，handleServerErrorCode 不会声称"已处理"，而是回退到 failCallback，
+// 确保服务器业务错误始终有用户可见的反馈。
 var showCustomConfirm func(title, message string, callback func(bool), parent fyne.Window)
 
-// SetShowCustomConfirm 设置用于显示确认对话框的函数。
+// SetShowCustomConfirm 设置用于显示错误/确认对话框的函数。
+// 应用入口（main）必须接线此函数，否则服务器业务错误（code != 0）将改经
+// HandleAPIError 的 failCallback 路径提示（仍会有反馈，但样式不同）。
 func SetShowCustomConfirm(fn func(title, message string, callback func(bool), parent fyne.Window)) {
 	showCustomConfirm = fn
 }
@@ -295,6 +375,9 @@ func RemoveElement(slice []string, item string) []string {
 }
 
 // IsAnswerCorrect 判断用户答案是否正确，统一处理所有题型的比对逻辑。
+//
+// 注意：填空/问答题遵循“查看即正确”规则——只要用户已输入非空答案即视为正确。
+// 此规则仅适用于练习模式的即时反馈，不应用于服务端判分场景，因为考试答案由服务器统一验证。
 func IsAnswerCorrect(userAnswer string, q Question) bool {
 	if userAnswer == "" || userAnswer == "null" {
 		return false
@@ -341,13 +424,14 @@ func NormalizeAnswerLabel(s string) string {
 	return sb.String()
 }
 
-// isAllOptionLabels reports whether every rune is an option label A-I.
+// isAllOptionLabels reports whether every rune is an option label A-L
+// （与 OptionLabels 一致；连写答案如 "AJK" 据此拆分为单字母）。
 func isAllOptionLabels(runes []rune) bool {
 	if len(runes) == 0 {
 		return false
 	}
 	for _, r := range runes {
-		if r < 'A' || r > 'I' {
+		if r < 'A' || r > 'L' {
 			return false
 		}
 	}
@@ -402,16 +486,17 @@ func CreateOptionLabel(optStr string) *widget.Label {
 // ==================== 用户认证相关方法 ====================
 
 // InitNetwork initializes the API client and token storage.
-func (state *AppState) InitNetwork() {
-	state.APIClient = network.NewAPIClient()
-	state.TokenStorage = network.NewTokenStorage()
+// 纯 AuthState 组内方法（经嵌入提升仍可以 state.InitNetwork() 调用）。
+func (auth *AuthState) InitNetwork() {
+	auth.APIClient = network.NewAPIClient()
+	auth.TokenStorage = network.NewTokenStorage()
 
 	// Try to load saved token
-	savedToken := state.TokenStorage.LoadToken()
+	savedToken := auth.TokenStorage.LoadToken()
 	if savedToken != "" {
-		state.APIClient.SetToken(savedToken)
-		state.Token = savedToken
-		state.IsLoggedIn = true
+		auth.APIClient.SetToken(savedToken)
+		auth.Token = savedToken
+		auth.IsLoggedIn = true
 	}
 }
 
@@ -428,13 +513,17 @@ func (state *AppState) Login(username, password string, callback func(success bo
 
 		// Save token and refresh token to local storage (off the UI thread).
 		if err := state.TokenStorage.SaveToken(data.Token); err != nil {
+			// 弹窗前留痕：Token 落盘失败会导致下次启动丢失登录态，且该路径
+			// 不经 HandleAPIError，必须在此记录。
+			slog.Error("failed to save access token after login", "err", err)
 			dispatchUI(func() { callback(false, "Token保存失败") })
 			return
 		}
 		if data.RefreshToken != "" {
 			if err := state.TokenStorage.SaveRefreshToken(data.RefreshToken); err != nil {
-				// refresh token save failure is non-critical
-				_ = err
+				// refresh token 保存失败非致命（不影响本次登录），但必须留痕，
+				// 避免静默失败导致后续刷新登录无据可依。
+				slog.Warn("failed to save refresh token after login", "err", err)
 			}
 		}
 
@@ -460,17 +549,18 @@ func (state *AppState) Logout(callback func(success bool, msg string)) {
 	state.IsLoggedIn = false
 	state.IsAdmin = false
 	state.ExamAnswers = make(map[string]string)
-	state.CurrentServerBank = nil
 	state.ServerBanks = nil
-	state.Questions = nil
-	state.CurrentList = nil
 	state.LocalQuestionPool = nil
 	state.ServerQuestionPool = nil
 	state.AvailableUsers = nil
 	state.MyExams = nil
 	state.UserAnswers = make(map[string][]string)
 	state.Submitted = make(map[string]bool)
+	// Questions/CurrentList 清空必须在 ModeMu 内完成（见 PracticeState 并发约定）：
+	// 后台自动跳转协程经 MovePracticeIndex 在锁内读取 len(CurrentList)，锁外清空会与其竞争。
 	state.ModeMu.Lock()
+	state.Questions = nil
+	state.CurrentList = nil
 	state.PracticeRecordsMu.Lock()
 	state.ModeRecords = make(map[string]map[string]string)
 	state.PracticeRecords = make(map[string]string)
@@ -509,14 +599,14 @@ func (state *AppState) FetchServerBankList(callback func(success bool, banks []n
 }
 
 // DownloadServerBankForExam downloads a question bank from server for exam creation.
-func (state *AppState) DownloadServerBankForExam(bankID int, callback func(success bool, msg string)) {
+// 题库数据通过回调直接交给调用方，不经过共享的当前题库字段：
+// 该字段会被其他下载覆盖/陈旧，导致向导在多个题库并发下载时把错误题库的
+// 题目拼进当前考试。每个下载的 HTTP 请求是独立的，回调必须携带对应结果。
+func (state *AppState) DownloadServerBankForExam(bankID int, callback func(success bool, msg string, bankData *network.ServerBankData)) {
 	doAPIRequest(state, "下载题库",
 		func() (*network.ServerBankData, error) { return state.APIClient.DownloadServerBankForExam(bankID) },
-		func(msg string) { callback(false, msg) },
-		func(bankData *network.ServerBankData) {
-			state.CurrentServerBank = bankData
-			callback(true, "题库下载成功")
-		},
+		func(msg string) { callback(false, msg, nil) },
+		func(bankData *network.ServerBankData) { callback(true, "题库下载成功", bankData) },
 	)
 }
 
@@ -605,6 +695,9 @@ func (state *AppState) StartMyExam(examID int, callback func(success bool, sessi
 				// 通过结构化 Kind 判别考试超时，避免依赖错误消息字符串匹配。
 				var apiErr *network.APIError
 				if errors.As(err, &apiErr) && apiErr.Kind == network.KindExamTimeout {
+					// 考试超时属业务态而非基础设施故障：此路径不经 HandleAPIError，
+					// 弹窗前在此留痕（UI 层弹窗本身不落日志）。
+					slog.Warn("exam start rejected: timeout", "examID", examID, "err", err)
 					callback(false, "", nil, "考试已超时")
 					return
 				}
@@ -750,13 +843,21 @@ func (state *AppState) ImportBanks(req network.BankImportReq, callback func(succ
 		result, msg, err := state.APIClient.ImportBanks(req)
 		dispatchUI(func() {
 			if err != nil {
+				// 弹窗前留痕：ImportBanks 不经 HandleAPIError，在此统一记录。
+				// 服务器业务错误（含同名题库冲突）记 Warn，传输/解析等故障记 Error。
+				var apiErr *network.APIError
+				if errors.As(err, &apiErr) && apiErr.Code != 0 {
+					slog.Warn("bank import server business error", "err", err, "msg", msg, "bankCount", len(req.Banks))
+				} else {
+					slog.Error("bank import failed", "err", err, "msg", msg, "bankCount", len(req.Banks))
+				}
 				var duplicates []string
-				var errors []string
+				var importErrors []string
 				if result != nil {
 					duplicates = result.Duplicates
-					errors = result.Errors
+					importErrors = result.Errors
 				}
-				callback(false, 0, 0, errors, duplicates, msg)
+				callback(false, 0, 0, importErrors, duplicates, msg)
 				return
 			}
 
@@ -1007,7 +1108,7 @@ func (state *AppState) GetExamResult(sessionID string, callback func(success boo
 // and search collection so option/answer normalization stays defined in exactly one place.
 func ConvertBankQuestion(srcQ parser.QuestionItem, bankName string) Question {
 	var convertedOpts []Option
-	for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+	for _, k := range OptionLabels {
 		if srcQ.Options[k] != "" {
 			convertedOpts = append(convertedOpts, Option{Label: k, Text: srcQ.Options[k]})
 		}
@@ -1024,7 +1125,7 @@ func ConvertBankQuestion(srcQ parser.QuestionItem, bankName string) Question {
 		answers = append(answers, NormalizeAnswerLabel(srcQ.Answer))
 	}
 	return Question{
-		ID:         fmt.Sprintf("%d", srcQ.ID),
+		ID:         srcQ.ID,
 		Type:       srcQ.Type,
 		Content:    srcQ.Content,
 		Options:    convertedOpts,
@@ -1048,13 +1149,160 @@ func SyncQuestionsToState(state *AppState, bankData *parser.BankData) {
 	state.ModeMu.Unlock()
 }
 
-// CalculateCurrentModeStats counts correct/wrong answers from PracticeRecords for the current mode.
-func CalculateCurrentModeStats(state *AppState) (correctCount int, wrongCount int) {
-	state.PracticeRecordsMu.Lock()
-	defer state.PracticeRecordsMu.Unlock()
+// MovePracticeIndex 在 ModeMu 保护下按 delta 移动导航索引（-1 上一题、+1 下一题），
+// 并在锁内完成边界检查；返回索引是否实际移动。调用方应在返回 true 时于锁外执行
+// 落盘（SavePracticeProgress）与 UI 刷新，避免持锁做 I/O 或 UI 操作。
+// 上一题/下一题按钮、滑动翻页与自动跳转协程统一走本方法，禁止再手动
+// Lock/PracticeRecordsMu 双分支修改 Index（旧模式在中间插入 early return 会泄漏锁）。
+// 纯 PracticeState 组内方法（经嵌入提升仍可以 state.MovePracticeIndex(delta) 调用）。
+func (p *PracticeState) MovePracticeIndex(delta int) bool {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
 
-	for _, q := range state.CurrentList {
-		historyAns, exists := state.PracticeRecords[q.ID]
+	switch {
+	case delta < 0:
+		if p.Index > 0 {
+			p.Index--
+			return true
+		}
+	case delta > 0:
+		if p.Index < len(p.CurrentList)-1 {
+			p.Index++
+			return true
+		}
+	}
+	return false
+}
+
+// SetPracticeIndex 在 ModeMu 保护下将导航索引跳转到指定题目（题目导航弹窗用）。
+// 调用方应在锁外执行落盘与 UI 刷新。
+// 纯 PracticeState 组内方法（经嵌入提升仍可以 state.SetPracticeIndex(idx) 调用）。
+func (p *PracticeState) SetPracticeIndex(idx int) {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+	p.Index = idx
+}
+
+// CanMovePracticeIndex 在 ModeMu 保护下检查按 delta 移动是否会成功，
+// 仅用于按钮禁用等只读判断，不修改 Index。delta 为 0 时返回 false。
+func (p *PracticeState) CanMovePracticeIndex(delta int) bool {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+
+	switch {
+	case delta < 0:
+		return p.Index > 0
+	case delta > 0:
+		return p.Index < len(p.CurrentList)-1
+	}
+	return false
+}
+
+// GetPracticeIndex 在 ModeMu 保护下返回当前导航索引，用于 UI 展示/禁用状态。
+func (p *PracticeState) GetPracticeIndex() int {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+	return p.Index
+}
+
+// ReplaceCurrentList 用 newList 替换 CurrentList，并在 ModeMu 保护下收敛 Index。
+// 用于题目删除、移出错题/收藏列表、考试会话初始化等整体替换场景：
+// MovePracticeIndex 会在锁内读取 len(CurrentList)，替换与 Index 调整必须
+// 原子化，否则后台自动跳转协程可能读到旧/新长度或 Index 越界。newList 应为
+// 已过滤出的新切片（不要与 CurrentList 共享底层数组）；切片构建由调用方在
+// UI 线程完成。
+func (p *PracticeState) ReplaceCurrentList(newList []Question) {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+
+	p.CurrentList = newList
+	if len(p.CurrentList) == 0 {
+		p.Index = 0
+		return
+	}
+	if p.Index >= len(p.CurrentList) {
+		p.Index = len(p.CurrentList) - 1
+	}
+	if p.Index < 0 {
+		p.Index = 0
+	}
+}
+
+// SetPracticeSession 原子设置当前练习模式标题与索引（均在 ModeMu 内）。
+// 用于开始/恢复考试等会话初始化；避免先赋 Index 再赋 Title 产生不一致窗口。
+func (p *PracticeState) SetPracticeSession(title string, index int) {
+	p.ModeMu.Lock()
+	defer p.ModeMu.Unlock()
+	p.Title = title
+	p.Index = index
+}
+
+// GetPracticeIndexLocked 返回当前 Index；调用方必须已持有 ModeMu。
+func (p *PracticeState) GetPracticeIndexLocked() int {
+	return p.Index
+}
+
+// SetPracticeIndexLocked 将 Index 设为 idx 并按 CurrentList 长度收敛越界值；
+// 调用方必须已持有 ModeMu（避免与公开 setter 重复加锁而死锁）。
+func (p *PracticeState) SetPracticeIndexLocked(idx int) {
+	switch {
+	case len(p.CurrentList) == 0:
+		p.Index = 0
+	case idx < 0:
+		p.Index = 0
+	case idx >= len(p.CurrentList):
+		p.Index = len(p.CurrentList) - 1
+	default:
+		p.Index = idx
+	}
+}
+
+// ResetPracticeSession 完整重置练习会话级状态。切换题库（新增题库并切换等）时
+// 必须调用本方法：只清 PracticeRecords 会残留旧题库的 ModeRecords（所有模式
+// 记录总集）、ModeIndices、Title、UserAnswers、Submitted 等，随后
+// SavePracticeProgress 会把旧题库的记录与进度写进新题库的
+// "{名称}_答题记录.json"，造成数据污染。
+//
+// 重置范围（均为会话/题库级状态，不含登录、服务器题库、考试会话等全局字段）：
+// Questions、CurrentList、Index、Title、UserAnswers、Submitted、
+// WrongSet、FavSet、ModeRecords、PracticeRecords、ModeIndices。
+// PracticeRecords 重置为独立空表；进入练习模式时 showTypeSelection 会重新将其
+// 指向 ModeRecords[Title]，因此不存在"答题记录不落盘"的悬空引用问题。
+//
+// 锁序约定与全项目一致：先 ModeMu 后 PracticeRecordsMu；SetsMu 独立加锁，
+// 不与 ModeMu 嵌套（参见 Logout / showTypeSelection）。
+func (state *AppState) ResetPracticeSession() {
+	state.UserAnswers = make(map[string][]string)
+	state.Submitted = make(map[string]bool)
+
+	// Questions/CurrentList 清空必须在 ModeMu 内完成（见 PracticeState 并发约定）：
+	// 后台自动跳转协程经 MovePracticeIndex 在锁内读取 len(CurrentList)，锁外清空会与其竞争。
+	state.ModeMu.Lock()
+	state.Questions = nil
+	state.CurrentList = nil
+	state.Title = ""
+	state.Index = 0
+	state.ModeRecords = make(map[string]map[string]string)
+	state.ModeIndices = make(map[string]int)
+	state.PracticeRecordsMu.Lock()
+	state.PracticeRecords = make(map[string]string)
+	state.PracticeRecordsMu.Unlock()
+	state.ModeMu.Unlock()
+
+	state.SetsMu.Lock()
+	state.WrongSet = make(map[string]bool)
+	state.FavSet = make(map[string]bool)
+	state.SetsMu.Unlock()
+}
+
+// CalculateCurrentModeStats counts correct/wrong answers from PracticeRecords for the current mode.
+// 纯 PracticeState 组内方法（经嵌入提升仍可以 state.CalculateCurrentModeStats() 调用）。
+func (p *PracticeState) CalculateCurrentModeStats() (correctCount int, wrongCount int) {
+	p.PracticeRecordsMu.Lock()
+	defer p.PracticeRecordsMu.Unlock()
+
+	for _, q := range p.CurrentList {
+		historyAns, exists := p.PracticeRecords[q.ID]
 		if !exists || historyAns == "null" || historyAns == "" {
 			continue
 		}

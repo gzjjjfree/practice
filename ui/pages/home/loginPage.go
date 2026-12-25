@@ -28,12 +28,12 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 	btnGap.SetMinSize(fyne.NewSize(1, 24))
 
 	// Title with icon
-	titleText := customElements.CreateLabel("🔐 用户登录", core.HexColor(core.TextPrimaryColor), core.FontSizeTitle, true, true, false)
-	subtitleText := customElements.CreateLabel("请登录以使用全部功能", core.HexColor(core.TextSecondaryColor), core.FontSizeSubtitle, false, true, false)
+	titleText := customElements.CreateLabel("🔐 用户登录", core.HexColor(core.TextPrimaryColor), core.FontSizeTitle, true, true)
+	subtitleText := customElements.CreateLabel("请登录以使用全部功能", core.HexColor(core.TextSecondaryColor), core.FontSizeSubtitle, false, true)
 
 	// Username input group
 	// 用户名标签：左侧增加内边距（例如 10 像素）
-	usernameLabel := customElements.CreateLabel("用户名", core.HexColor(core.TextSecondaryColor), core.FontSizeSmall, false, false, false)
+	usernameLabel := customElements.CreateLabel("用户名", core.HexColor(core.TextSecondaryColor), core.FontSizeSmall, false, false)
 	paddedUsernameLabel := container.New(
 		layout.NewCustomPaddedLayout(0, 0, 10, 0), // 参数依次为：上, 下, 左, 右
 		usernameLabel,
@@ -49,7 +49,7 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 	)
 
 	// Password input group
-	passwordLabel := customElements.CreateLabel("密码", core.HexColor(core.TextSecondaryColor), core.FontSizeSmall, false, false, false)
+	passwordLabel := customElements.CreateLabel("密码", core.HexColor(core.TextSecondaryColor), core.FontSizeSmall, false, false)
 	paddedPasswordLabel := container.New(
 		layout.NewCustomPaddedLayout(0, 0, 10, 0), // 参数依次为：上, 下, 左, 右
 		passwordLabel,
@@ -134,7 +134,6 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 						backToHome()
 					})
 				},
-				w,
 			)
 		}()
 	}
@@ -149,22 +148,22 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 		onLoginSubmit()
 	}
 
-	loginBtn = customElements.CreateButton(
-		"登    录",
-		core.DefaultBtnWidth,
-		core.DefaultBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium,
-		core.FontSizeHeading,
-		true,
-		false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		onLoginSubmit,
-	)
+	loginBtn = customElements.NewButton(customElements.ButtonSpec{
+		Text:        "登    录",
+		Width:       core.DefaultBtnWidth,
+		Height:      core.DefaultBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeHeading,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    onLoginSubmit,
+	})
 	// 1. 在 FormLayout 中加入透明占位块，拉开“用户名”与“密码”的上下行距 (18px)
 	spacerLeft := canvas.NewRectangle(core.HexColor(core.CardBgColor))
 	spacerLeft.SetMinSize(fyne.NewSize(1, 18))
@@ -244,14 +243,11 @@ func ShowLoginPage(w fyne.Window, state *core.AppState, backToHome func()) {
 }
 
 // handleLogin 执行用户登录操作。
-func handleLogin(state *core.AppState, usernameInput *widget.Entry, passwordInput *widget.Entry, onSuccess func(), onFailed func(string), backToHome func(), w fyne.Window) {
+// 空用户名/密码已由调用方 onLoginSubmit 在进入本函数前校验并拦截，
+// 此处不再重复校验（原分支在正常流程下不可达）。
+func handleLogin(state *core.AppState, usernameInput *widget.Entry, passwordInput *widget.Entry, onSuccess func(), onFailed func(string), backToHome func()) {
 	username := strings.TrimSpace(usernameInput.Text)
 	password := passwordInput.Text
-
-	if username == "" || password == "" {
-		customElements.ShowCustomInformation("提示", "请输入用户名和密码", w)
-		return
-	}
 
 	state.Login(username, password, func(success bool, msg string) {
 		if success {

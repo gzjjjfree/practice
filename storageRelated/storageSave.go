@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -32,6 +31,11 @@ func SaveFavSetToDisk(state *core.AppState) {
 
 // saveSetNoLock writes the wrong-set/fav-set to disk. The set is snapshotted under
 // state.SetsMu so concurrent UI mutations cannot race with iteration; file IO runs unlocked.
+//
+// Set keys are Question.ID strings and are written verbatim. Question IDs may be
+// strings or UUIDs (core.Question.ID is a string, network.ServerQuestion.ID is
+// documented "can be int or string"), so numeric conversion here would silently
+// drop non-numeric IDs and lose their collection entries on disk.
 func saveSetNoLock(state *core.AppState, suffix string, currentSet map[string]bool) {
 	if state.CurrentFileName == "" {
 		return
@@ -42,12 +46,10 @@ func saveSetNoLock(state *core.AppState, suffix string, currentSet map[string]bo
 	absolutePath := filepath.Join(storageDir, fileName)
 
 	state.SetsMu.Lock()
-	var idList []int
+	idList := make([]string, 0, len(currentSet))
 	for idStr, active := range currentSet {
 		if active {
-			if id, err := strconv.Atoi(idStr); err == nil {
-				idList = append(idList, id)
-			}
+			idList = append(idList, idStr)
 		}
 	}
 	state.SetsMu.Unlock()
@@ -189,6 +191,121 @@ func savePracticeRecordsNoLock(state *core.AppState, modeRecordsCopy map[string]
 	if err := AtomicWriteFileWithChecksum(absolutePath, bytesData); err != nil {
 		slog.Warn("atomic write records with checksum failed", "file", fileName, "err", err)
 	}
+}
+
+// shadowFileSuffixes 列出以题库显示名命名的影子文件后缀：
+// {名称}_错题集.json、{名称}_收藏集.json、{名称}_答题记录.json
+// （写入方见 saveSetNoLock / savePracticeRecordsNoLock，读取方见
+// LoadSetFromLocal / LoadPracticeRecordsFromLocal）。
+var shadowFileSuffixes = []string{"错题集", "收藏集", "答题记录"}
+
+// RenameShadowFiles 将题库的全部影子文件（错题集/收藏集/答题记录）从 oldName
+// 重命名为 newName。影子文件以题库显示名命名，修改题库名称时必须同步重命名，
+// 否则旧文件成为孤儿、新名称找不到它们，错题/收藏/答题记录会看似全部丢失。
+//
+// 规则：
+//   - oldName 或 newName 为空、或两者相同时不做任何事，返回 nil；
+//   - 不存在的影子文件跳过（题库可能尚未生成过该文件）；
+//   - 目标文件已存在（如另有同名题库）时由 os.Rename 覆盖——与同名题库
+//     本就共享影子文件的既有行为一致；
+//   - 部分失败时继续处理其余文件并返回首个错误，由调用方决定回滚。
+func RenameShadowFiles(oldName, newName string) error {
+	if oldName == "" || newName == "" || oldName == newName {
+		return nil
+	}
+
+	storageDir := GetStorageDir()
+	var firstErr error
+	for _, suffix := range shadowFileSuffixes {
+		src := filepath.Join(storageDir, oldName+"_"+suffix+".json")
+		dst := filepath.Join(storageDir, newName+"_"+suffix+".json")
+		if _, err := os.Stat(src); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := os.Rename(src, dst); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// DeleteShadowFiles 删除以指定题库显示名命名的全部影子文件
+// （{名称}_错题集.json、{名称}_收藏集.json、{名称}_答题记录.json）。
+//
+// 调用方必须从被删除题库自身推导 displayName（如 GetBankDisplayName(storageKey)），
+// 而不是使用 state.CurrentFileName 等可变全局状态或做目录前缀扫描：后者可能指向
+// 其他题库（考试详情流程会改写 CurrentFileName）或显示名相近的其他题库，导致
+// 误删他人影子文件、或让本题库的影子文件成为孤儿。
+//
+// 不存在的影子文件直接跳过（题库可能从未生成过该文件）；真实删除错误留痕日志。
+func DeleteShadowFiles(displayName string) {
+	if displayName == "" {
+		return
+	}
+	storageDir := GetStorageDir()
+	for _, suffix := range shadowFileSuffixes {
+		path := filepath.Join(storageDir, displayName+"_"+suffix+".json")
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			slog.Warn("failed to remove shadow file", "file", path, "err", err)
+		}
+	}
+}
+
+// InvalidateQuestionRecord 清除指定题目 ID 的答题记录与错题标记，并在有清除时落盘。
+//
+// 背景：题目答案被编辑后，旧答题记录会按新答案重新判分——统计
+// （CalculateCurrentModeStats）与错题集随之和新答案不一致（例如旧答案下答错的题
+// 仍留在错题集，或原本答对的记录按新答案被计为错）。因此编辑保存成功后必须清除
+// 该题 ID 的记录与错题标记。
+//
+// 清除范围：
+//   - ModeRecords 所有模式的答题记录（含当前模式；其他模式的记录同样按旧答案判定）；
+//   - PracticeRecords 当前会话记录（通常是 ModeRecords[Title] 的别名，但
+//     ResetPracticeSession 后可能是独立空表，需单独删除）；
+//   - WrongSet 错题标记（收藏与答案判定无关，FavSet 保留）。
+//
+// 锁序约定与全项目一致：先 ModeMu 后 PracticeRecordsMu；SetsMu 独立加锁，
+// 不与 ModeMu 嵌套（参见 Logout / ResetPracticeSession）。
+//
+// 返回值：是否清除了至少一条记录或错题标记。为 false 时不触发磁盘写入
+// （该题从未作答过，无需重写影子文件）。
+func InvalidateQuestionRecord(state *core.AppState, questionID string) bool {
+	cleared := false
+
+	state.ModeMu.Lock()
+	state.PracticeRecordsMu.Lock()
+	for _, records := range state.ModeRecords {
+		if _, exists := records[questionID]; exists {
+			delete(records, questionID)
+			cleared = true
+		}
+	}
+	if _, exists := state.PracticeRecords[questionID]; exists {
+		delete(state.PracticeRecords, questionID)
+		cleared = true
+	}
+	state.PracticeRecordsMu.Unlock()
+	state.ModeMu.Unlock()
+
+	state.SetsMu.Lock()
+	if _, exists := state.WrongSet[questionID]; exists {
+		delete(state.WrongSet, questionID)
+		cleared = true
+	}
+	state.SetsMu.Unlock()
+
+	if cleared {
+		// 同步落盘：ModeRecords/ModeIndices 与错题集影子文件一并重写，
+		// 保证重启后加载的记录与内存一致（AtomicWriteFileWithChecksum 原子写）。
+		SavePracticeProgress(state)
+	}
+	return cleared
 }
 
 // ClearPracticeRecords clears all practice records for the current mode.

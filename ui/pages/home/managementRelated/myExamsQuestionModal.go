@@ -10,6 +10,7 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
 	"github.com/gzjjjfree/practice/ui/pages/home/practiceRelated"
+	"log/slog"
 	"strings"
 )
 
@@ -21,12 +22,13 @@ func ShowExamQuestionModal(w fyne.Window, state *core.AppState, onNavigate func(
 
 	var modal *widget.PopUp
 
+	currentIdx := state.GetPracticeIndex()
 	for i := 0; i < len(state.CurrentList); i++ {
 		idx := i
 		q := state.CurrentList[idx]
 
 		// 1. 计算状态
-		isCurrent := (idx == state.Index)
+		isCurrent := (idx == currentIdx)
 		ansVal, hasAns := state.ExamAnswers[q.ID]
 		isAnswered := hasAns && ansVal != "" && ansVal != "null"
 
@@ -63,25 +65,30 @@ func ShowExamQuestionModal(w fyne.Window, state *core.AppState, onNavigate func(
 		}
 
 		// 4. 创建底层按钮
-		box := customElements.CreateButton(
-			"",
-			core.ModalGridItemSize, core.ModalGridItemSize,
-			core.HexColor(core.TextBodyColor),
-			bgColor,
-			borderColor,
-			core.StrokeMedium, core.FontSizeSubtitle,
-			false, false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,
-			fyne.TextTruncateOff,
-			func() {
-				state.Index = idx
+		box := customElements.NewButton(customElements.ButtonSpec{
+			Text:        "",
+			Width:       core.ModalGridItemSize,
+			Height:      core.ModalGridItemSize,
+			TextColor:   core.HexColor(core.TextBodyColor),
+			BgColor:     bgColor,
+			StrokeColor: borderColor,
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeSubtitle,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
+				// Index 由 ModeMu 保护的 setter 修改，避免与后台/其它协程
+				// 直接读写产生竞态。
+				state.SetPracticeIndex(idx)
 				onNavigate()
 				if modal != nil {
 					modal.Hide()
 				}
 			},
-		)
+		})
 
 		// 5. 用绝对布局在按钮正上方绘制数字和题型
 		contentBox := container.NewWithoutLayout()
@@ -120,23 +127,26 @@ func ShowExamQuestionModal(w fyne.Window, state *core.AppState, onNavigate func(
 	titleText.TextStyle = fyne.TextStyle{Bold: true}
 	titleContainer := container.NewCenter(titleText)
 
-	btnClose := customElements.CreateButton(
-		core.PracticeModalCloseBtnText,
-		core.ModalCloseBtnWidth, core.ModalCloseBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium, core.FontSizeSubtitle,
-		true, false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		func() {
+	btnClose := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.PracticeModalCloseBtnText,
+		Width:       core.ModalCloseBtnWidth,
+		Height:      core.ModalCloseBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeSubtitle,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if modal != nil {
 				modal.Hide()
 			}
 		},
-	)
+	})
 
 	modalContent := container.NewBorder(
 		container.NewPadded(titleContainer),
@@ -167,6 +177,8 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 		// 客户端在调用获取考试详情/事后回看接口 (GET /api/v1/my-exams/result/{session_id}) 时，
 		// URL 路径中传递的应当是调用 StartExam 返回的 exam_session_id 字符串（例如 "2-1-1708512345678901234"），
 		// 而非考试本身的数字 exam_id。
+		// 弹窗前留痕：会话 ID 缺失属于状态异常，记录便于线上诊断。
+		slog.Warn("exam session id missing, cannot fetch exam detail", "examID", exam.ExamID)
 		customElements.ShowCustomInformation(core.BankManageErrorMsgType, "考试会话ID不存在，无法获取考试详情", w)
 		return
 	}
@@ -183,7 +195,7 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 		state.ModeMu.Unlock()
 		for i, item := range result.Items {
 			var convertedOpts []core.Option
-			for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+			for _, k := range core.OptionLabels {
 				if text, ok := item.Options[k]; ok && text != "" {
 					convertedOpts = append(convertedOpts, core.Option{Label: k, Text: text})
 				}
@@ -202,7 +214,7 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 				answers = append(answers, item.CorrectAnswer)
 			}
 			localQuestions[i] = core.Question{
-				ID:      item.QuestionID,
+				ID: item.QuestionID,
 				// 规范 3.5.5：question_type 为线格式（英文），规范化为中文 UI 题型
 				// （幂等，兼容历史中文数据），确保 ShowPractice 题型分支正确匹配。
 				Type:    uiQuestionType(item.QuestionType),
@@ -217,11 +229,13 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 				state.PracticeRecordsMu.Unlock()
 			}
 		}
-		state.CurrentList = localQuestions
-		state.ModeMu.Lock()
-		state.Index = 0
-		state.Title = exam.BankName + " - 考试详情"
-		state.ModeMu.Unlock()
+		// CurrentList 替换必须在 ModeMu 内完成（见 core.PracticeState 并发约定）：
+		// ReplaceCurrentList 原子完成替换与 Index 收敛，避免与后台自动跳转协程
+		// 在锁内读取 len(CurrentList) 的 MovePracticeIndex 竞争。
+		state.ReplaceCurrentList(localQuestions)
+		// Title 与 Index 均由 ModeMu 保护；用原子 helper 一次设置，避免
+		// 绕过 helper 直接赋值或先后赋值产生不一致窗口。
+		state.SetPracticeSession(exam.BankName+" - 考试详情", 0)
 		state.CurrentFileName = exam.BankName
 		practiceRelated.ShowPractice(w, state, func(win fyne.Window, s *core.AppState) {
 			onBack()

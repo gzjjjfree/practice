@@ -2,9 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -12,8 +9,10 @@ import (
 	"fyne.io/fyne/v2/widget"
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
+	"strconv"
+	"strings"
+	"time"
 )
-
 
 // buildExamParamsPage 构建考试参数设置页面，包含考试名称、时长、时间及各题型数量输入框。
 //
@@ -81,17 +80,21 @@ func buildExamParamsPage(ws *AdminExamCreateState, w fyne.Window, state *core.Ap
 
 	// 设置时间按钮（标识符：setTimeBtn返回的自定义按钮对象，名称："修改"）：点击后弹出时间选择对话框。
 	setTimeBtn := func(lbl *widget.Label, defaultOffset time.Duration) *customElements.CustomButton {
-		return customElements.CreateButton(
-			core.AdminTimeEditBtnText,
-			core.BtnSmallWidth, core.BtnSmallHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnSecondaryBg),
-			core.HexColor(core.BtnSecondaryBg),
-			1, 12, true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		return customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.AdminTimeEditBtnText,
+			Width:       core.BtnSmallWidth,
+			Height:      core.BtnSmallHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnSecondaryBg),
+			StrokeColor: core.HexColor(core.BtnSecondaryBg),
+			StrokeWidth: 1,
+			TextSize:    12,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				// 获取当前标签显示的时间作为默认值
 				defaultTime := time.Now().Add(defaultOffset)
 				if lbl != nil && lbl.Text != "" {
@@ -110,7 +113,7 @@ func buildExamParamsPage(ws *AdminExamCreateState, w fyne.Window, state *core.Ap
 					}
 				})
 			},
-		)
+		})
 	}
 
 	startRow := container.NewBorder(nil, nil, makeFormLabel(core.AdminStartTimeLabel), nil, container.NewHBox(ws.startTimeLbl, setTimeBtn(ws.startTimeLbl, 0)))
@@ -206,19 +209,21 @@ func buildExamParamsPage(ws *AdminExamCreateState, w fyne.Window, state *core.Ap
 
 	// 确认考试参数按钮（标识符：confirmParamsBtn，名称："确认考试参数"）：验证并确认考试名称、时长及各题型数量设置，生成统计信息并更新页面。
 	var confirmParamsBtn *customElements.CustomButton
-	confirmParamsBtn = customElements.CreateButton(
-		core.AdminConfirmParamsBtnText,
-		core.ExamParamsConfirmBtnWidth, core.ExamParamsConfirmBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.ConfirmParamsBtnStrokeWidth,
-		core.ConfirmParamsBtnFontSize,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	confirmParamsBtn = customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminConfirmParamsBtnText,
+		Width:       core.ExamParamsConfirmBtnWidth,
+		Height:      core.ExamParamsConfirmBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.ConfirmParamsBtnStrokeWidth,
+		TextSize:    core.ConfirmParamsBtnFontSize,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			if ws.nameEntry.Text == "" {
 				customElements.ShowCustomInformation(core.AdminErrorText, core.AdminNameRequiredErr, w)
 				return
@@ -349,7 +354,8 @@ func buildExamParamsPage(ws *AdminExamCreateState, w fyne.Window, state *core.Ap
 				bottomBtnRow,
 			}
 			mainContainer.Refresh()
-		})
+		},
+	})
 
 	bottomBtnRow := container.NewHBox(
 		layout.NewSpacer(),

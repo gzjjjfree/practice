@@ -368,15 +368,15 @@ type BankDeleteResp struct {
 // 注意：列表项无 status 字段；question_type_distribution 为 object|null（omitempty，
 // 快照可解析时返回），消费方须判空。
 type TemplateItem struct {
-	TemplateID               int                      `json:"template_id"`
-	ExamName                 string                   `json:"exam_name"`
-	DurationMin              int                      `json:"duration_min"`
-	QuestionCount            int                      `json:"question_count"`
-	StartTime                string                   `json:"start_time"`
-	EndTime                  string                   `json:"end_time"`
-	BankSource               string                   `json:"bank_source"` // 恒为 "local"
-	CreatedBy                int                      `json:"created_by"`
-	CreatedAt                string                   `json:"created_at"`
+	TemplateID               int                       `json:"template_id"`
+	ExamName                 string                    `json:"exam_name"`
+	DurationMin              int                       `json:"duration_min"`
+	QuestionCount            int                       `json:"question_count"`
+	StartTime                string                    `json:"start_time"`
+	EndTime                  string                    `json:"end_time"`
+	BankSource               string                    `json:"bank_source"` // 恒为 "local"
+	CreatedBy                int                       `json:"created_by"`
+	CreatedAt                string                    `json:"created_at"`
 	QuestionTypeDistribution *QuestionTypeDistribution `json:"question_type_distribution,omitempty"`
 }
 

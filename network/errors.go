@@ -1,7 +1,6 @@
 package network
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -129,27 +128,4 @@ func newParseError(action string, err error) *APIError {
 		Message:   err.Error(),
 		Retryable: false,
 	}
-}
-
-// checkNon2xx 统一处理非 2xx HTTP 响应的错误判断逻辑。
-//
-// 消除多处重复的 `if resp.StatusCode < 200 || resp.StatusCode >= 300` 分支：
-// 当 statusCode 落在 2xx 范围时返回 nil（调用方继续正常解析）；否则尝试从 body 中
-// 提取服务器返回的 {code,msg} 业务字段，并包装为 *APIError（HTTPStatus 错误）。
-//
-// 调用方应直接使用其返回值作为 early return：
-//
-//	if err := checkNon2xx(endpoint, resp.StatusCode, bodyBytes); err != nil {
-//		return nil, err
-//	}
-func checkNon2xx(endpoint string, statusCode int, body []byte) error {
-	if statusCode >= 200 && statusCode < 300 {
-		return nil
-	}
-	var apiErr struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	_ = json.Unmarshal(body, &apiErr)
-	return newHTTPStatusError(endpoint, statusCode, apiErr.Msg)
 }

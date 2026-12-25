@@ -11,7 +11,6 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 )
 
-
 // showTemplateDetailDialog 显示模板详情选择对话框，允许用户选择并应用模板参数。
 //
 // 功能说明：
@@ -72,17 +71,21 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 
 	var dlg dialog.Dialog
 	// 应用模板按钮（标识符：applyBtn，名称："应用模板"）：确认并应用选中的模板参数到考试设置中，包括考试名称、时长及各题型数量。
-	applyBtn := customElements.CreateButton(
-		core.AdminApplyTemplateBtn,
-		core.DialogActionBtnWidth, core.DialogActionBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1, 16, true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	applyBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminApplyTemplateBtn,
+		Width:       core.DialogActionBtnWidth,
+		Height:      core.DialogActionBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1,
+		TextSize:    16,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			if ws.selectedTemplateID > 0 && ws.templateDetail != nil {
 				applyTemplate(ws)
 				customElements.ShowCustomInformation(core.AdminSuccessText, fmt.Sprintf("已从模板【%s】快速设置考试参数", ws.templateDetail.ExamName), w)
@@ -91,24 +94,28 @@ func showTemplateDetailDialog(ws *AdminExamCreateState, templateInfos []tplInfo,
 				dlg.Hide()
 			}
 		},
-	)
+	})
 	// 取消按钮（标识符：cancelBtn，名称："取消"）：关闭模板选择对话框，不应用任何模板参数。
-	cancelBtn := customElements.CreateButton(
-		core.AdminCancelText,
-		core.DialogActionBtnWidth, core.DialogActionBtnHeight,
-		core.HexColor(core.TextBodyColor),
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BorderLightColor),
-		1.5, core.AdminDialogBtnFontSize, false, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	cancelBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminCancelText,
+		Width:       core.DialogActionBtnWidth,
+		Height:      core.DialogActionBtnHeight,
+		TextColor:   core.HexColor(core.TextBodyColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: 1.5,
+		TextSize:    core.AdminDialogBtnFontSize,
+		Bold:        false,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			if dlg != nil {
 				dlg.Hide()
 			}
 		},
-	)
+	})
 
 	btnRow := container.NewHBox(cancelBtn, layout.NewSpacer(), applyBtn)
 	content := container.NewVBox(

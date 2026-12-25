@@ -5,12 +5,14 @@ go 1.26.4
 require (
 	fyne.io/fyne/v2 v2.8.2
 	github.com/shakinm/xlsReader v0.9.12
+	github.com/zalando/go-keyring v0.2.8
 )
 
 require (
 	github.com/FyshOS/fancyfs v0.0.1 // indirect
 	github.com/anthonynsimon/bild v0.14.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
+	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/go-gl/glfw/v3.4/glfw v0.1.0-pre.2 // indirect
 	github.com/metakeule/fmtdate v1.1.2 // indirect
 	github.com/richardlehane/mscfb v1.0.6 // indirect

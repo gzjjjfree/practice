@@ -2,8 +2,10 @@ package storageRelated
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -26,8 +28,8 @@ import (
 )
 
 // bankCacheEntry caches a parsed BankData together with the file identity it was
-// read from, so repeated lookups (list rendering, bank switching) skip re-reading
-// and re-unmarshalling unchanged files.
+// read from, so repeated lookups (list rendering, bank switching, search page)
+// skip re-reading and re-unmarshalling unchanged files.
 type bankCacheEntry struct {
 	modTime     time.Time
 	size        int64
@@ -43,10 +45,13 @@ var (
 	bankCache   = make(map[string]bankCacheEntry)
 )
 
-// loadBankDataCached reads and parses the bank JSON at absPath, reusing a cached
+// LoadBankDataCached reads and parses the bank JSON at absPath, reusing a cached
 // parse while the file's modTime and size are unchanged. Returns an error when the
 // file is missing or unparseable; the cached entry is only stored on full success.
-func loadBankDataCached(absPath string) (*parser.BankData, error) {
+// The returned *parser.BankData is shared READ-ONLY across callers (search page,
+// bank switching, display-name lookup) and must not be mutated. Safe for concurrent
+// use; intended for off-UI-thread callers such as the search collection goroutine.
+func LoadBankDataCached(absPath string) (*parser.BankData, error) {
 	info, err := os.Stat(absPath)
 	if err != nil {
 		return nil, err
@@ -160,7 +165,13 @@ func RefreshLocalFilesList(state *core.AppState) {
 func GetBankDisplayName(storageKey string) string {
 	storageDir := GetStorageDir()
 	absoluteReadPath := filepath.Join(storageDir, storageKey+".json")
-	if bankData, err := loadBankDataCached(absoluteReadPath); err == nil && bankData.DisplayName != "" {
+	bankData, err := LoadBankDataCached(absoluteReadPath)
+	if err != nil {
+		// 读取/解析失败时回退到文件名，但必须留痕，避免损坏题库被静默忽略、无从排查。
+		slog.Warn("failed to load bank file for display name, falling back to file name", "file", absoluteReadPath, "err", err)
+		return parser.ExtractFileName(storageKey)
+	}
+	if bankData.DisplayName != "" {
 		return bankData.DisplayName
 	}
 	return parser.ExtractFileName(storageKey)
@@ -174,7 +185,7 @@ func LoadAndRenderBank(w fyne.Window, state *core.AppState, targetKey string) {
 	storageDir := GetStorageDir()
 	absoluteReadPath := filepath.Join(storageDir, targetKey+".json")
 
-	if bankData, err := loadBankDataCached(absoluteReadPath); err == nil {
+	if bankData, err := LoadBankDataCached(absoluteReadPath); err == nil {
 		if bankData.DisplayName != "" {
 			state.CurrentFileName = bankData.DisplayName
 		}
@@ -183,6 +194,8 @@ func LoadAndRenderBank(w fyne.Window, state *core.AppState, targetKey string) {
 		LoadPracticeRecordsFromLocal(state)
 		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", state.CurrentStorageKey)
 	} else {
+		// 题库文件缺失/损坏时题目无法恢复，记录失败文件与原因便于排查。
+		slog.Warn("failed to load bank file, questions not restored", "file", absoluteReadPath, "err", err)
 		fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", "")
 	}
 }
@@ -192,6 +205,8 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 	fileDialog := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
 		if err != nil || reader == nil {
 			if err != nil {
+				// 弹窗前留痕：文件选择对话框故障必须落日志，避免静默失败。
+				slog.Error("file open dialog failed", "err", err)
 				dialog.ShowError(err, w)
 			}
 			return
@@ -221,6 +236,8 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 		const maxFileSize = 50 * 1024 * 1024 // 50MB
 		fileBytes, readErr := io.ReadAll(io.LimitReader(reader, maxFileSize+1))
 		if readErr != nil {
+			// 弹窗前留痕：读取失败属于系统故障，必须落日志便于线上诊断。
+			slog.Error("failed to read uploaded file", "file", originalFileName, "err", readErr)
 			customElements.ShowCustomInformation("读取失败", fmt.Sprintf("无法读取文件 %s: %v", originalFileName, readErr), w)
 			return
 		}
@@ -234,7 +251,14 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 		}
 
 		storageDir := GetStorageDir()
-		files, _ := os.ReadDir(storageDir)
+		files, readDirErr := os.ReadDir(storageDir)
+		if readDirErr != nil {
+			// 无法列出存储目录即无法判断是否存在同名题库；若继续保存会绕过
+			// 冲突检测而产生重复文件，故中止导入并留痕。
+			slog.Error("failed to list storage directory for bank import conflict detection", "dir", storageDir, "err", readDirErr)
+			customElements.ShowCustomInformation("无法保存", fmt.Sprintf("无法读取题库目录 %s，已取消导入以避免生成重复文件：%v", storageDir, readDirErr), w)
+			return
+		}
 
 		// 搜寻重复旧文件
 		fileExt := filepath.Ext(originalFileName)
@@ -261,7 +285,12 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 				fileName = GenerateUniqueBankFileName(storageDir, originalFileName)
 			} else {
 				for _, oldName := range oldFileNames {
-					_ = os.Remove(filepath.Join(storageDir, oldName))
+					if err := os.Remove(filepath.Join(storageDir, oldName)); err != nil {
+						// 删除失败时保留旧文件并记录：不再静默忽略。此时旧文件与
+						// 新文件并存，旧数据不丢失，用户可在题库列表中辨别。
+						slog.Error("failed to remove old bank file before overwrite", "file", oldName, "err", err)
+						continue
+					}
 				}
 			}
 
@@ -282,12 +311,22 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 
 			bankData, parseErr := parser.ParseBytesToBank(fileBytes, fileName, storageKey)
 			if parseErr != nil {
+				// 弹窗前留痕：解析失败通常意味着文件损坏/格式不符，必须落日志。
+				slog.Error("failed to parse uploaded file", "file", fileName, "storageKey", storageKey, "err", parseErr)
 				customElements.ShowCustomInformation("解析失败", fmt.Sprintf("无法解析文件 %s: %v", fileName, parseErr), w)
 				return
 			}
 
-			jsonData, _ := json.Marshal(bankData)
+			jsonData, marshalErr := json.Marshal(bankData)
+			if marshalErr != nil {
+				// 序列化失败前先中止写入，避免落盘空数据或半截文件。
+				slog.Error("failed to marshal bank data before storage", "file", fileName, "storageKey", storageKey, "err", marshalErr)
+				customElements.ShowCustomInformation("存储失败", fmt.Sprintf("无法序列化题库 %s：%v", fileName, marshalErr), w)
+				return
+			}
 			if err := AtomicWriteFileWithChecksum(filepath.Join(storageDir, storageKey+".json"), jsonData); err != nil {
+				// 弹窗前留痕：写盘失败属于系统故障，必须落日志便于线上诊断。
+				slog.Error("failed to store uploaded bank file", "file", fileName, "storageKey", storageKey, "err", err)
 				customElements.ShowCustomInformation("存储失败", fmt.Sprintf("无法存储文件 %s: %v", fileName, err), w)
 				return
 			}
@@ -295,6 +334,10 @@ func ShowBankFileOpenDialog(w fyne.Window, state *core.AppState, refreshHomeUI f
 			fyne.CurrentApp().Preferences().SetString("LastOpenedBankKey", storageKey)
 			state.CurrentStorageKey = bankData.StorageKey
 			state.CurrentFileName = bankData.DisplayName
+			// 切换题库：完整重置会话级状态，避免旧题库的
+			// ModeRecords/ModeIndices/Title/UserAnswers/Submitted 残留后被
+			// SavePracticeProgress 写进新题库的答题记录文件（参见 correct.go:1264-1266）。
+			state.ResetPracticeSession()
 
 			core.SyncQuestionsToState(state, bankData)
 			RefreshLocalFilesList(state)
@@ -440,6 +483,10 @@ func LoadRecordsForCurrentBank(state *core.AppState) {
 }
 
 // LoadSetFromLocal loads a set from the corresponding JSON file.
+//
+// The file stores Question.ID strings verbatim, including non-numeric IDs such as
+// UUIDs. Legacy files written before that (a []int array) are still accepted: an
+// unmarshal into []string that fails is retried as []int and converted.
 func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 	resultSet := make(map[string]bool)
 	if state.CurrentFileName == "" {
@@ -452,16 +499,30 @@ func LoadSetFromLocal(state *core.AppState, suffix string) map[string]bool {
 
 	bytesData, err := ReadFileWithChecksum(absolutePath)
 	if err != nil {
+		// 影子文件缺失属正常情况（尚未记录过错题/收藏），仅当文件存在但
+		// 读取/校验失败时留痕，避免损坏文件被静默当作空集合。
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("failed to read set file, treating as empty", "file", fileName, "err", err)
+		}
 		return resultSet
 	}
 
-	var idList []int
+	var idList []string
 	if err := json.Unmarshal(bytesData, &idList); err != nil {
-		slog.Warn("parse file failed, file may be corrupted", "file", fileName, "err", err)
-	} else {
-		for _, id := range idList {
-			resultSet[strconv.Itoa(id)] = true
+		// Backwards compatibility: older builds persisted []int.
+		var numericIDs []int
+		if err2 := json.Unmarshal(bytesData, &numericIDs); err2 != nil {
+			slog.Warn("parse file failed, file may be corrupted", "file", fileName, "err", err2)
+		} else {
+			idList = make([]string, 0, len(numericIDs))
+			for _, id := range numericIDs {
+				idList = append(idList, strconv.Itoa(id))
+			}
 		}
+	}
+
+	for _, id := range idList {
+		resultSet[id] = true
 	}
 	return resultSet
 }
@@ -482,6 +543,11 @@ func LoadPracticeRecordsFromLocal(state *core.AppState) {
 
 	bytesData, err := ReadFileWithChecksum(absolutePath)
 	if err != nil {
+		// 答题记录文件缺失属正常情况（尚未作答），仅当文件存在但
+		// 读取/校验失败时留痕，避免损坏文件被静默当作空记录。
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("failed to read records file, using empty records", "file", fileName, "err", err)
+		}
 		state.ModeMu.Lock()
 		state.ModeRecords = make(map[string]map[string]string)
 		state.ModeIndices = make(map[string]int)

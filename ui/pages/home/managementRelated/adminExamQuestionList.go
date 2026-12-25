@@ -2,10 +2,6 @@ package managementRelated
 
 import (
 	"fmt"
-	"math/rand"
-	"sort"
-	"strings"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -15,8 +11,10 @@ import (
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
 	"github.com/gzjjjfree/practice/parser"
+	"math/rand"
+	"sort"
+	"strings"
 )
-
 
 // buildGroupedSection 构建按题型分组的题目卡片区域，包含标题和所有题目卡片。
 //
@@ -93,7 +91,7 @@ func enforceTypeLimit(q *core.Question, selectedMap map[string]bool, ws *AdminEx
 	}
 	for _, sq := range ws.serverQuestions {
 		sqID := formatQuestionID(sq.ID)
-		if sq.Type == q.Type && selectedMap[sqID] {
+		if uiQuestionType(sq.Type) == q.Type && selectedMap[sqID] {
 			currentCount++
 		}
 	}
@@ -229,25 +227,31 @@ func buildDetailedQuestionCard(q *core.Question, selected map[string]bool, ws *A
 		if !enforceTypeLimit(q, selected, ws) {
 			return
 		}
-		selected[q.ID] = !selected[q.ID]
+		if selected[q.ID] {
+			delete(selected, q.ID)
+		} else {
+			selected[q.ID] = true
+		}
 		onRefresh()
 	}
 
-	// 5. 使用 CreateButton 创建底层的背景卡片与响应对象（标识符：btnBg，名称："题目卡片背景按钮"）：提供可点击切换题目选中状态的背景按钮，内容由上层覆盖。
-	btnBg := customElements.CreateButton(
-		"",    // 空文本，因为内容由上层覆盖
-		-1, 0, // 宽度 -1 代表宽度自适应填充，高度 0 由容器内部撑开
-		core.HexColor(core.TextBodyColor),
-		bgColor,
-		strokeColor,
-		1.0,                 // 边框宽度
-		core.FontSizeButton, // 字号参数
-		false, false,        // 不加粗，不禁用
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		newOnToggle,
-	)
+	// 5. 使用 NewButton 创建底层的背景卡片与响应对象（标识符：btnBg，名称："题目卡片背景按钮"）：提供可点击切换题目选中状态的背景按钮，内容由上层覆盖。
+	btnBg := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "", // 空文本，因为内容由上层覆盖
+		Width:       -1,
+		Height:      0, // 宽度 -1 代表宽度自适应填充，高度 0 由容器内部撑开
+		TextColor:   core.HexColor(core.TextBodyColor),
+		BgColor:     bgColor,
+		StrokeColor: strokeColor,
+		StrokeWidth: 1.0,                 // 边框宽度
+		TextSize:    core.FontSizeButton, // 字号参数
+		Bold:        false,
+		Disabled:    false, // 不加粗，不禁用
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped:    newOnToggle,
+	})
 
 	// 6. 将自定义按钮背景与多行卡片内容通过 Stack 叠加组合
 	return container.NewStack(btnBg, cardLayout)
@@ -337,7 +341,7 @@ func convertBankDataToQuestions(bankData *parser.BankData) []core.Question {
 		}
 
 		questions = append(questions, core.Question{
-			ID:         fmt.Sprintf("%d", q.ID),
+			ID:         q.ID,
 			Type:       q.Type,
 			Content:    q.Content,
 			Options:    opts,
@@ -373,8 +377,6 @@ func randomFillQuestions(ws *AdminExamCreateState) {
 	for _, q := range allQuestions {
 		typeMap[q.Type] = append(typeMap[q.Type], q)
 	}
-
-	rand.Seed(time.Now().UnixNano())
 
 	for qType, required := range ws.typeCounts {
 		if required <= 0 {
@@ -442,7 +444,7 @@ func buildTemplateListPage(ws *AdminExamCreateState, w fyne.Window, state *core.
 			}
 
 			if len(templates) == 0 {
-				noDataText := customElements.CreateLabel("暂无考试模板", core.HexColor(core.TextMutedColor), core.FontSizeSubtitle, false, true, false)
+				noDataText := customElements.CreateLabel("暂无考试模板", core.HexColor(core.TextMutedColor), core.FontSizeSubtitle, false, true)
 				templateListVBox.Objects = []fyne.CanvasObject{container.NewPadded(noDataText)}
 				templateListVBox.Refresh()
 				return

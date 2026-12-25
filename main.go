@@ -8,6 +8,7 @@ import (
 
 	"github.com/gzjjjfree/practice/androidutil"
 	"github.com/gzjjjfree/practice/core"
+	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/gz_theme"
 	storagerelated "github.com/gzjjjfree/practice/storageRelated"
 	"github.com/gzjjjfree/practice/ui/pages/home"
@@ -42,8 +43,13 @@ func main() {
 	state := core.NewAppState()
 	state.SetWindow(w)
 
-	// Set the dialog function for core package
-	//core.SetShowCustomConfirm(widgets.ShowCustomConfirm)
+	// 将 core 包的错误弹窗函数接线到项目自定义对话框实现：
+	// 服务器业务错误（code != 0）经 HandleAPIError → handleServerErrorCode 由此弹窗提示用户。
+	// 注意：若未接线，core.handleServerErrorCode 会返回 false 并回退到 failCallback，
+	// 确保业务错误绝不会被静默吞掉。
+	core.SetShowCustomConfirm(func(title, message string, _ func(bool), parent fyne.Window) {
+		customElements.ShowCustomInformation(title, message, parent)
+	})
 
 	// 扫描本地已有的缓存 json 文件充当 "StoredFiles"
 	storagerelated.RefreshLocalFilesList(state)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,8 @@ func removeQuestionFromList(state *core.AppState, qID string, mode string) bool 
 		removeFromCurrentList(state, qID)
 
 		if err := SyncStateToDisk(state); err != nil {
+			// 弹窗前留痕：删除后落盘失败属于系统故障，必须落日志便于线上诊断。
+			slog.Error("failed to save question list after deletion", "questionID", qID, "bank", state.CurrentStorageKey, "err", err)
 			customElements.ShowCustomInformation("错误", fmt.Sprintf("删除失败: %v", err), state.Window)
 			return true
 		}
@@ -64,21 +68,16 @@ func removeQuestionFromList(state *core.AppState, qID string, mode string) bool 
 }
 
 // removeFromCurrentList 从 state.CurrentList 中移除指定 ID 的题目，并修正越界的当前索引。
+// 列表替换与 Index 收敛由 core.ReplaceCurrentList 在 ModeMu 内原子完成，
+// 避免与 scheduleAutoAdvance 后台协程的 MovePracticeIndex 竞态。
 func removeFromCurrentList(state *core.AppState, qID string) {
-	var newList []core.Question
+	newList := make([]core.Question, 0, len(state.CurrentList))
 	for _, qq := range state.CurrentList {
 		if qq.ID != qID {
 			newList = append(newList, qq)
 		}
 	}
-	state.CurrentList = newList
-
-	if state.Index >= len(state.CurrentList) {
-		state.Index = len(state.CurrentList) - 1
-		if state.Index < 0 {
-			state.Index = 0
-		}
-	}
+	state.ReplaceCurrentList(newList)
 }
 
 // ShowPractice 渲染主要的练习/考试页面 UI。
@@ -118,7 +117,7 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		autoAdvanceMu.Unlock()
 	}
 
-	// scheduleAutoAdvance 在 delay 毫秒后自动跳转到下一题；重复调用时旧任务会被取消。
+	// scheduleAutoAdvance 在 delay 时长后自动跳转到下一题；重复调用时旧任务会被取消。
 	scheduleAutoAdvance := func(delay time.Duration) {
 		cancelAutoAdvance()
 
@@ -131,19 +130,16 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			defer cancel()
 
 			<-ctx.Done()
-			if ctx.Err() != nil {
-				// 任务已被取消：用户在此期间手动切题或再次答题，放弃本次自动跳转
+			// 注意：超时正常到期时 ctx.Err() 返回 DeadlineExceeded（非 nil），
+			// 只有显式 cancel 才是 Canceled。若用 ctx.Err() != nil 判断放弃，
+			// 正常超时也会被当作取消，自动跳转将永远不会执行。
+			if ctx.Err() != context.DeadlineExceeded {
+				// 任务已被显式取消：用户在此期间手动切题或再次答题，放弃本次自动跳转
 				return
 			}
 
-			state.PracticeRecordsMu.Lock()
-			shouldAdvance := state.Index < len(state.CurrentList)-1
-			if shouldAdvance {
-				state.Index++
-			}
-			state.PracticeRecordsMu.Unlock()
-
-			if shouldAdvance {
+			// Index 的边界检查与自增统一由 ModeMu 保护的 helper 完成（锁内不做落盘）。
+			if state.MovePracticeIndex(1) {
 				storageRelated.SavePracticeProgress(state)
 			}
 			fyne.Do(func() {
@@ -165,20 +161,19 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 	// 中间滚动区域，使用触摸拦截器实现滑动翻页
 	centerScroll := container.NewVScroll(nil)
 	touchArea := customElements.NewTouchInterceptor(centerShell, centerScroll,
-		// 左滑（向左滑动）：进入下一题
+		// 右滑（向右滑动）：进入上一题。NewTouchInterceptor 内部对 onLeft/onRight 参数
+		// 做了交换赋值，此回调（第 3 参 onLeft）实际绑定 OnSwipeRight，由向右滑动触发。
 		func() {
 			cancelAutoAdvance() // 手动切题前取消待执行的自动跳转，避免竞态
-			if state.Index > 0 {
-				state.Index--
+			if state.MovePracticeIndex(-1) {
 				storageRelated.SavePracticeProgress(state)
 				refreshPracticeUI()
 			}
 		},
-		// 右滑（向右滑动）：进入上一题
+		// 左滑（向左滑动）：进入下一题。此回调（第 4 参 onRight）绑定 OnSwipeLeft，由向左滑动触发。
 		func() {
 			cancelAutoAdvance() // 手动切题前取消待执行的自动跳转，避免竞态
-			if state.Index < len(state.CurrentList)-1 {
-				state.Index++
+			if state.MovePracticeIndex(1) {
 				storageRelated.SavePracticeProgress(state)
 				refreshPracticeUI()
 			}
@@ -218,21 +213,24 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 	refreshPracticeUI = func() {
 		// 边界检查：确保索引在有效范围内
 		if len(state.CurrentList) == 0 && strings.Contains(state.Title, "修正题目") {
-			backBtn := customElements.CreateButton(
-				core.AdminBackBtnText,
-				core.BackBtnWidth, core.BackBtnHeight,
-				core.HexColor(core.TextPrimaryColor),
-				core.HexColor(core.SectionBgColor),
-				core.HexColor(core.SectionBgColor),
-				core.StrokeMedium, core.FontSizeBody,
-				true, false,
-				fyne.TextAlignCenter,
-				fyne.TextWrapOff,
-				fyne.TextTruncateOff,
-				func() {
+			backBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        core.AdminBackBtnText,
+				Width:       core.BackBtnWidth,
+				Height:      core.BackBtnHeight,
+				TextColor:   core.HexColor(core.TextPrimaryColor),
+				BgColor:     core.HexColor(core.SectionBgColor),
+				StrokeColor: core.HexColor(core.SectionBgColor),
+				StrokeWidth: core.StrokeMedium,
+				TextSize:    core.FontSizeBody,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter,
+				Wrap:        fyne.TextWrapOff,
+				Truncation:  fyne.TextTruncateOff,
+				OnTapped: func() {
 					backFunc(w, state)
 				},
-			)
+			})
 
 			titleLbl := canvas.NewText(state.Title, core.HexColor(core.TextPrimaryColor))
 			titleLbl.TextStyle = fyne.TextStyle{Bold: true}
@@ -244,23 +242,29 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 			bankNameText := widget.NewLabel("📖 " + state.CurrentFileName + " (当前题库暂无题目)")
 			bankNameText.Alignment = fyne.TextAlignCenter
 
-			addFirstBtn := customElements.CreateButton(
-				"➕ 新增第一道题目", 160, 40,
-				core.HexColor(core.TextPrimaryColor),
-				core.HexColor(core.BtnPrimaryBg),
-				core.HexColor(core.BtnPrimaryBg),
-				1.5, 18,
-				true, false,
-				fyne.TextAlignCenter,
-				fyne.TextWrapOff,
-				fyne.TextTruncateOff,
-				func() {
+			addFirstBtn := customElements.NewButton(customElements.ButtonSpec{
+				Text:        "➕ 新增第一道题目",
+				Width:       160,
+				Height:      40,
+				TextColor:   core.HexColor(core.TextPrimaryColor),
+				BgColor:     core.HexColor(core.BtnPrimaryBg),
+				StrokeColor: core.HexColor(core.BtnPrimaryBg),
+				StrokeWidth: 1.5,
+				TextSize:    18,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter,
+				Wrap:        fyne.TextWrapOff,
+				Truncation:  fyne.TextTruncateOff,
+				OnTapped: func() {
+					// saveNewQuestion 已将新题目同步插入 Questions 与 CurrentList
+					// （两者为独立切片），此处只需刷新 UI。不得再写
+					// state.CurrentList = state.Questions（别名共享底层数组）。
 					showAddQuestionDialog(w, state, func() {
-						state.CurrentList = state.Questions
 						refreshPracticeUI()
 					})
 				},
-			)
+			})
 
 			centerContent := container.NewVBox(
 				bankNameText,
@@ -280,21 +284,24 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 
 		// --- 顶部导航栏 ---
 		// 返回按钮
-		backBtn := customElements.CreateButton(
-			core.AdminBackBtnText,
-			core.BackBtnWidth, core.BackBtnHeight,
-			core.HexColor(core.TextPrimaryColor),
-			core.HexColor(core.SectionBgColor),
-			core.HexColor(core.SectionBgColor),
-			core.StrokeMedium, core.FontSizeBody,
-			true, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		backBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.AdminBackBtnText,
+			Width:       core.BackBtnWidth,
+			Height:      core.BackBtnHeight,
+			TextColor:   core.HexColor(core.TextPrimaryColor),
+			BgColor:     core.HexColor(core.SectionBgColor),
+			StrokeColor: core.HexColor(core.SectionBgColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				backFunc(w, state)
 			},
-		)
+		})
 
 		// 练习标题（如"错题练习 - 单选题"）
 		titleLbl := canvas.NewText(state.Title, core.HexColor(core.TextPrimaryColor))
@@ -319,9 +326,19 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		topArea := container.NewVBox(topNavPadded, fileNameCard)
 
 		// --- 元信息行（题目编号、题型、收藏、难度）---
-		globalIndexStr := "0"
-		if q.ID != "" {
+		// 题目编号展示：数字 ID（历史位置性编号）直接展示；UUID 形态的稳定 ID
+		// 不可读，回退为该题在题库中的位置序号；不在题库中（如考试快照题目）
+		// 时回退为当前练习列表中的位置。
+		globalIndexStr := strconv.Itoa(state.Index + 1)
+		if isNumericQuestionID(q.ID) {
 			globalIndexStr = q.ID
+		} else {
+			for i, bq := range state.Questions {
+				if bq.ID == q.ID {
+					globalIndexStr = strconv.Itoa(i + 1)
+					break
+				}
+			}
 		}
 		metaLeftStr := fmt.Sprintf("总%s题  %s", globalIndexStr, q.Type)
 		metaLeft := canvas.NewText(metaLeftStr, core.HexColor(core.TextMutedColor))
@@ -335,25 +352,28 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		if isFav {
 			starChar = "⭐"
 		}
-		starBtn := customElements.CreateButton(
-			starChar,
-			core.StarBtnSize, core.StarBtnSize,
-			core.HexColor(core.StarColor),
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.CardBgColor),
-			core.StrokeMedium, core.FontSizeButton,
-			false, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		starBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        starChar,
+			Width:       core.StarBtnSize,
+			Height:      core.StarBtnSize,
+			TextColor:   core.HexColor(core.StarColor),
+			BgColor:     core.HexColor(core.CardBgColor),
+			StrokeColor: core.HexColor(core.CardBgColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeButton,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				state.SetsMu.Lock()
 				state.FavSet[q.ID] = !state.FavSet[q.ID]
 				state.SetsMu.Unlock()
 				storageRelated.SaveFavSetToDisk(state) // 将收藏集保存到磁盘
 				refreshPracticeUI()
 			},
-		)
+		})
 
 		// 难度标签（目前固定显示"普通"）
 		diffText := canvas.NewText(core.PracticeDifficultyLabel, core.HexColor(core.TextMutedColor))
@@ -477,22 +497,25 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 				lblAlign = fyne.TextAlignLeading
 			}
 
-			cardA := customElements.CreateButton(
-				btnText,
-				core.BtnAutoSizeWidth, core.BtnAutoSizeHeight,
-				core.HexColor(core.TextSecondaryColor),
-				core.HexColor(cardAColor),
-				core.HexColor(core.BorderLightColor),
-				core.StrokeMedium, core.FontSizeButton,
-				true, false,
-				btnAlign,             // 👈 填空题居中，问答题左对齐
-				fyne.TextWrapOff,     // 👈 不换行
-				fyne.TextTruncateOff, // 👈 不换行（截断）
-				func() {
+			cardA := customElements.NewButton(customElements.ButtonSpec{
+				Text:        btnText,
+				Width:       core.BtnAutoSizeWidth,
+				Height:      core.BtnAutoSizeHeight,
+				TextColor:   core.HexColor(core.TextSecondaryColor),
+				BgColor:     core.HexColor(cardAColor),
+				StrokeColor: core.HexColor(core.BorderLightColor),
+				StrokeWidth: core.StrokeMedium,
+				TextSize:    core.FontSizeButton,
+				Bold:        true,
+				Disabled:    false,
+				Align:       btnAlign,             // 👈 填空题居中，问答题左对齐
+				Wrap:        fyne.TextWrapOff,     // 👈 不换行
+				Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+				OnTapped: func() {
 					isMemorizeRevealed = !isMemorizeRevealed
 					refreshPracticeUI()
 				},
-			)
+			})
 
 			optionsBox.Add(cardA)
 
@@ -611,18 +634,21 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 				)
 
 				// 5. 外层透明/背景响应卡片
-				btnBg := customElements.CreateButton(
-					optStr,
-					-1, core.FileListItemHeight,
-					core.HexColor(core.TextBodyColor),
-					core.HexColor(bgColorStr),
-					core.HexColor(strokeColorStr),
-					core.StrokeMedium, core.FontSizeButton,
-					false, false,
-					fyne.TextAlignCenter,
-					fyne.TextWrapOff,
-					fyne.TextTruncateOff,
-					func() {
+				btnBg := customElements.NewButton(customElements.ButtonSpec{
+					Text:        optStr,
+					Width:       -1,
+					Height:      core.FileListItemHeight,
+					TextColor:   core.HexColor(core.TextBodyColor),
+					BgColor:     core.HexColor(bgColorStr),
+					StrokeColor: core.HexColor(strokeColorStr),
+					StrokeWidth: core.StrokeMedium,
+					TextSize:    core.FontSizeButton,
+					Bold:        false,
+					Disabled:    false,
+					Align:       fyne.TextAlignCenter,
+					Wrap:        fyne.TextWrapOff,
+					Truncation:  fyne.TextTruncateOff,
+					OnTapped: func() {
 						if q.Type == "多选题" && multiSubmitted {
 							return
 						}
@@ -646,7 +672,8 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 								})
 
 								// 延迟自动跳转：由 context 取消机制保证同一时刻只有一个待执行任务
-								scheduleAutoAdvance(core.SingleCorrectDelay)
+								// 常量单位为毫秒，须显式转换为 time.Duration，否则会被当作纳秒
+								scheduleAutoAdvance(time.Duration(core.SingleCorrectDelay) * time.Millisecond)
 							} else {
 								singleWrongClicked[optIndex] = true
 								for _, correctLetter := range q.Answers {
@@ -661,7 +688,7 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 							}
 						}
 					},
-				)
+				})
 
 				// 6. 叠层合并
 				optCard := container.NewStack(btnBg, optionLayout)
@@ -672,65 +699,72 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		}
 
 		// --- 导航按钮（上一题/下一题/提交）---
-		prevBtn := customElements.CreateButton(
-			core.PracticePrevBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true, state.Index == 0,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		prevBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.PracticePrevBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    !state.CanMovePracticeIndex(-1),
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 不换行
+			Truncation:  fyne.TextTruncateOff, // 不截断（截断）
+			OnTapped: func() {
 				cancelAutoAdvance() // 取消待执行的自动跳转，避免与手动切题竞态
-				state.PracticeRecordsMu.Lock() // 加锁
-				if state.Index > 0 {
-					state.Index--
-					state.PracticeRecordsMu.Unlock() // 解锁
+				// 索引移动与边界检查由 ModeMu 保护的 helper 完成（defer 解锁，
+				// 不存在双分支手动 Unlock 的泄漏风险）；落盘与刷新在锁外执行。
+				if state.MovePracticeIndex(-1) {
 					storageRelated.SavePracticeProgress(state)
 					refreshPracticeUI()
-				} else {
-					state.PracticeRecordsMu.Unlock() // 条件不满足时也要解锁
 				}
-			})
+			},
+		})
 
-		nextBtn := customElements.CreateButton(
-			core.PracticeNextBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true, state.Index >= len(state.CurrentList)-1,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		nextBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.PracticeNextBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    !state.CanMovePracticeIndex(1),
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 不换行
+			Truncation:  fyne.TextTruncateOff, // 不截断（截断）
+			OnTapped: func() {
 				cancelAutoAdvance() // 取消待执行的自动跳转，避免与手动切题竞态
-				state.PracticeRecordsMu.Lock() // 加锁
-				if state.Index < len(state.CurrentList)-1 {
-					state.Index++
-					state.PracticeRecordsMu.Unlock() // 解锁
+				// 索引移动与边界检查由 ModeMu 保护的 helper 完成（defer 解锁，
+				// 不存在双分支手动 Unlock 的泄漏风险）；落盘与刷新在锁外执行。
+				if state.MovePracticeIndex(1) {
 					storageRelated.SavePracticeProgress(state)
 					refreshPracticeUI()
-				} else {
-					state.PracticeRecordsMu.Unlock() // 条件不满足时也要解锁
 				}
-			})
+			},
+		})
 
 		// --- 提交按钮（仅多选题显示）---
-		submitBtn := customElements.CreateButton(
-			core.PracticeSubmitBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnPrimaryBg),
-			core.HexColor(core.BtnPrimaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true,
-			q.Type != "多选题" || strings.Contains(state.Title, "修正题目"),
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		submitBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.PracticeSubmitBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnPrimaryBg),
+			StrokeColor: core.HexColor(core.BtnPrimaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    q.Type != "多选题" || strings.Contains(state.Title, "修正题目"),
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				if multiSubmitted || len(multiSelected) == 0 {
 					return // 已提交或未选择时不可提交
 				}
@@ -749,9 +783,11 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 				})
 				if isAllCorrect {
 					// 延迟自动跳转：由 context 取消机制保证同一时刻只有一个待执行任务
-					scheduleAutoAdvance(core.MultiCorrectDelay)
+					// 常量单位为毫秒，须显式转换为 time.Duration，否则会被当作纳秒
+					scheduleAutoAdvance(time.Duration(core.MultiCorrectDelay) * time.Millisecond)
 				}
-			})
+			},
+		})
 
 		// 1. 将三个按钮放入标准的水平 HBox 中，并设置适当的按钮间距
 		btnSpacing := canvas.NewRectangle(color.Transparent)
@@ -791,32 +827,35 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		// --- 底部统计信息 ---
 		wCount := len(state.CurrentList)
 
-		mCorrect, nWrong := core.CalculateCurrentModeStats(state)
+		mCorrect, nWrong := state.CalculateCurrentModeStats()
 
 		statsText := fmt.Sprintf("✓: %d             ✕: %d", mCorrect, nWrong)
 		statsLbl := canvas.NewText(statsText, core.HexColor(core.TextHintColor))
 		statsLbl.TextSize = core.FontSizeDialogMsg
 
 		// 题目导航按钮：点击弹出题目导航弹窗
-		stateBtn := customElements.CreateButton(
-			fmt.Sprintf("总数: %d", wCount),
-			core.ModalCloseBtnWidth, core.NavButtonHeight,
-			core.HexColor(core.TextHintColor),
-			core.HexColor(core.SectionBgColor),
-			core.HexColor(core.SectionBgColor),
-			core.StrokeMedium, core.FontSizeDialogMsg,
-			false, false,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		stateBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        fmt.Sprintf("总数: %d", wCount),
+			Width:       core.ModalCloseBtnWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.TextHintColor),
+			BgColor:     core.HexColor(core.SectionBgColor),
+			StrokeColor: core.HexColor(core.SectionBgColor),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeDialogMsg,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				cancelAutoAdvance() // 打开题号导航前取消待执行的自动跳转
 				ShowQuestionModal(w, state, func() {
 					cancelAutoAdvance() // 通过弹窗跳题后取消自动跳转，避免竞态
 					refreshPracticeUI()
 				})
 			},
-		)
+		})
 
 		gap := canvas.NewRectangle(color.Transparent)
 		gap.SetMinSize(fyne.NewSize(core.NavButtonHeight, 1))
@@ -830,34 +869,41 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 		// 判断是否为考试详情页面
 		isExamDetailPage := strings.Contains(state.Title, "考试详情")
 
-		returnTypeBtn := customElements.CreateButton(
-			core.PracticeReturnTypeBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnSecondaryBg),
-			core.HexColor(core.BtnSecondaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true, isExamDetailPage,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() { backFunc(w, state) },
-		)
+		returnTypeBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.PracticeReturnTypeBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnSecondaryBg),
+			StrokeColor: core.HexColor(core.BtnSecondaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    isExamDetailPage,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped:    func() { backFunc(w, state) },
+		})
 		// 删除本题：仅错题练习和收藏练习和修正题目模式下可用，考试详情页面中不可用
-		delCurrentDataBtn := customElements.CreateButton(
-			core.PracticeDeleteCurrentBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnSecondaryBg),
-			core.HexColor(core.BtnSecondaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true,
-			isExamDetailPage ||
+		delCurrentDataBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.PracticeDeleteCurrentBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnSecondaryBg),
+			StrokeColor: core.HexColor(core.BtnSecondaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled: isExamDetailPage ||
 				!strings.Contains(state.Title, "错题练习") &&
 					!strings.Contains(state.Title, "修正题目") &&
 					!strings.Contains(state.Title, "收藏练习"),
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+			Align:      fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:       fyne.TextWrapOff,     // 👈 不换行
+			Truncation: fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				customElements.ShowCustomConfirm(
 					core.PracticeConfirmDialogTitle,
 					"确定",
@@ -865,7 +911,16 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 					customElements.NewCenterRichText(core.PracticeDeleteCurrentConfirmMsg),
 					func(confirm bool) bool {
 						if confirm {
-							q := state.CurrentList[state.Index] // 获取当前题目
+							// 边界检查：删除确认后列表可能已缩短/清空，直接索引
+							// state.CurrentList[state.Index] 会越界 panic。
+							// 复用 GetPracticeIndex() + 长度校验的既有模式
+							// （同 myExamsPage.go refreshExamUI）。
+							currentIdx := state.GetPracticeIndex()
+							if currentIdx < 0 || currentIdx >= len(state.CurrentList) {
+								refreshPracticeUI()
+								return true
+							}
+							q := state.CurrentList[currentIdx] // 获取当前题目
 
 							mode := ""
 							switch {
@@ -886,20 +941,24 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 						}
 						return true
 					}, w)
-			})
+			},
+		})
 		// 删除记录：清空本次练习的所有答题记录和对错统计，考试详情页面中不可用
-		delRecordBtn := customElements.CreateButton(
-			core.PracticeDeleteRecordBtnText, core.NavButtonWidth, core.NavButtonHeight,
-			core.HexColor(core.CardBgColor),
-			core.HexColor(core.BtnSecondaryBg),
-			core.HexColor(core.BtnSecondaryBg),
-			core.StrokeMedium, core.FontSizeBody,
-			true,
-			isExamDetailPage,
-			fyne.TextAlignCenter, // 👈 居中对齐
-			fyne.TextWrapOff,     // 👈 不换行
-			fyne.TextTruncateOff, // 👈 不换行（截断）
-			func() {
+		delRecordBtn := customElements.NewButton(customElements.ButtonSpec{
+			Text:        core.PracticeDeleteRecordBtnText,
+			Width:       core.NavButtonWidth,
+			Height:      core.NavButtonHeight,
+			TextColor:   core.HexColor(core.CardBgColor),
+			BgColor:     core.HexColor(core.BtnSecondaryBg),
+			StrokeColor: core.HexColor(core.BtnSecondaryBg),
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    isExamDetailPage,
+			Align:       fyne.TextAlignCenter, // 👈 居中对齐
+			Wrap:        fyne.TextWrapOff,     // 👈 不换行
+			Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+			OnTapped: func() {
 				customElements.ShowCustomConfirm(
 					core.PracticeConfirmDialogTitle,
 					"确定",
@@ -913,20 +972,21 @@ func ShowPractice(w fyne.Window, state *core.AppState, backFunc func(fyne.Window
 						}
 						return true
 					}, w)
-			})
+			},
+		})
 
 		actSpacing1 := canvas.NewRectangle(color.Transparent)
 		actSpacing1.SetMinSize(fyne.NewSize(8, 1))
 		actSpacing2 := canvas.NewRectangle(color.Transparent)
 		actSpacing2.SetMinSize(fyne.NewSize(8, 1))
-		
+
 		actionRow := container.NewHBox(returnTypeBtn, actSpacing1, delCurrentDataBtn, actSpacing2, delRecordBtn)
-		
+
 		spacerLeft := canvas.NewRectangle(color.Transparent)
 		spacerLeft.SetMinSize(fyne.NewSize(16, 1))
 		spacerRight := canvas.NewRectangle(color.Transparent)
 		spacerRight.SetMinSize(fyne.NewSize(16, 1))
-		
+
 		actionPadded := container.NewBorder(nil, nil, spacerLeft, spacerRight, container.NewCenter(actionRow))
 		verticalGap := canvas.NewRectangle(color.Transparent)
 		verticalGap.SetMinSize(fyne.NewSize(1, 12))
@@ -1017,21 +1077,22 @@ func ShowQuestionModal(w fyne.Window, state *core.AppState, onNavigate func()) {
 		// 4. 创建按状态渲染颜色的按钮（注意允许换行 TextWrapWord）
 		// lblText := fmt.Sprintf("%d\n%s", idx+1, shortType)
 		// fmt.Println("Creating button for question index:", idx, "with label:", lblText, "bgColor:", bgColor, "borderColor:", borderColor)
-		box := customElements.CreateButton(
-			"", // 👈 不传文字，避免底层单行组件干扰
-			core.ModalGridItemSize, core.ModalGridItemSize,
-			core.HexColor(core.TextBodyColor),
-			bgColor,
-			borderColor,
-			core.StrokeMedium, core.FontSizeSubtitle,
-			false, false,
-			fyne.TextAlignCenter,
-			fyne.TextWrapOff,
-			fyne.TextTruncateOff,
-			func() {
-				state.PracticeRecordsMu.Lock()
-				state.Index = idx
-				state.PracticeRecordsMu.Unlock()
+		box := customElements.NewButton(customElements.ButtonSpec{
+			Text:        "", // 👈 不传文字，避免底层单行组件干扰
+			Width:       core.ModalGridItemSize,
+			Height:      core.ModalGridItemSize,
+			TextColor:   core.HexColor(core.TextBodyColor),
+			BgColor:     bgColor,
+			StrokeColor: borderColor,
+			StrokeWidth: core.StrokeMedium,
+			TextSize:    core.FontSizeSubtitle,
+			Bold:        false,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
+				state.SetPracticeIndex(idx)
 
 				storageRelated.SavePracticeProgress(state)
 				onNavigate()
@@ -1039,7 +1100,7 @@ func ShowQuestionModal(w fyne.Window, state *core.AppState, onNavigate func()) {
 					modal.Hide()
 				}
 			},
-		)
+		})
 
 		// 5. 用绝对布局或 Stack 在按钮正上方精确绘制“数字”和“题型”两行文字
 		contentBox := container.NewWithoutLayout()
@@ -1085,23 +1146,26 @@ func ShowQuestionModal(w fyne.Window, state *core.AppState, onNavigate func()) {
 	titleContainer := container.NewCenter(titleText)
 
 	// 关闭按钮
-	btnClose := customElements.CreateButton(
-		core.PracticeModalCloseBtnText,
-		core.ModalCloseBtnWidth, core.ModalCloseBtnHeight,
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		core.StrokeMedium, core.FontSizeSubtitle,
-		true, false,
-		fyne.TextAlignCenter,
-		fyne.TextWrapOff,
-		fyne.TextTruncateOff,
-		func() {
+	btnClose := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.PracticeModalCloseBtnText,
+		Width:       core.ModalCloseBtnWidth,
+		Height:      core.ModalCloseBtnHeight,
+		TextColor:   core.HexColor(core.CardBgColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: core.StrokeMedium,
+		TextSize:    core.FontSizeSubtitle,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if modal != nil {
 				modal.Hide()
 			}
 		},
-	)
+	})
 
 	// 使用 Border 布局：顶部标题，底部按钮，中间 Scroll 自动撑满
 	modalContent := container.NewBorder(

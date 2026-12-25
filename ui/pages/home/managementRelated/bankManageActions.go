@@ -2,14 +2,13 @@ package managementRelated
 
 import (
 	"fmt"
-	"time"
 	"fyne.io/fyne/v2"
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
 	"github.com/gzjjjfree/practice/parser"
+	"strconv"
 )
-
 
 // downloadBankForOwner 从所有者列表中下载题库。
 //
@@ -38,11 +37,7 @@ func downloadBankForOwner(w fyne.Window, state *core.AppState, bank *network.Ban
 		customElements.NewCenterRichText(fmt.Sprintf(core.BankManageConfirmDownloadConfirmMsg, displayName)),
 		func(confirm bool) bool {
 			if confirm {
-				// ✅ 同上，使用 goroutine 和延迟解耦弹窗生命周期
-				go func() {
-					time.Sleep(200 * time.Millisecond)
-					executeDownloadAndSave(w, state, bank.BankID, displayName, onBack)
-				}()
+				executeDownloadAndSave(w, state, bank.BankID, displayName, onBack)
 			}
 			return true
 		},
@@ -69,9 +64,15 @@ func downloadBankForOwner(w fyne.Window, state *core.AppState, bank *network.Ban
 //	内容校验发生在创建考试模板/创建并推送的快照固化阶段（3.4.2/3.4.8）。
 func convertToImportQuestions(questions []parser.QuestionItem) []network.ImportQuestionItem {
 	var result []network.ImportQuestionItem
-	for _, q := range questions {
+	for i, q := range questions {
+		// 服务器导入接口要求 questions[].id 为 int（规范 3.3.4）；本地 UUID 形态的
+		// 稳定 ID 无法数字化，回退为位置序号，保证导入请求始终合法。
+		idInt, err := strconv.Atoi(q.ID)
+		if err != nil {
+			idInt = i + 1
+		}
 		result = append(result, network.ImportQuestionItem{
-			ID:         q.ID,
+			ID:         idInt,
 			Type:       wireQuestionType(q.Type),
 			Content:    q.Content,
 			Answer:     wireAnswer(q.Type, q.Answer),

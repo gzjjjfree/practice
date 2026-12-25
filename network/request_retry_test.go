@@ -1,6 +1,8 @@
 package network
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -170,6 +172,142 @@ func TestDoRequest401NoRefreshFails(t *testing.T) {
 	}
 }
 
+// 401 刷新后的重放响应必须走统一的 5xx 重试循环，而不是被绕过。
+func TestDoRequest401RefreshReplay5xxRetried(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	storageDir := filepath.Join(tmp, "practice")
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts := &TokenStorage{storageDir: storageDir}
+	if err := ts.SaveRefreshToken("r1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/refresh" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
+			return
+		}
+		mu.Lock()
+		hits++
+		n := hits
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer newtok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":401,"msg":"unauthorized"}`))
+			return
+		}
+		// 重放的前两次命中瞬时 5xx，第三次成功。
+		if n < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	c.SetToken("oldtok")
+	if err := c.doRequest("GET", "/users", nil, nil); err != nil {
+		t.Fatalf("expected replay to survive 5xx retries, got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 3 {
+		t.Errorf("expected 3 server hits (401 + 2x5xx + 200 replay), got %d", hits)
+	}
+}
+
+// 刷新成功后重放仍被 401 拒绝：会话已死，必须清除令牌并返回 401。
+func TestDoRequest401RefreshReplayStill401(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	storageDir := filepath.Join(tmp, "practice")
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/refresh" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":401,"msg":"unauthorized"}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	c.SetToken("oldtok")
+	err := c.doRequest("GET", "/users", nil, nil)
+	if err == nil {
+		t.Fatal("expected 401 error when replay is still rejected")
+	}
+	if c.GetToken() != "" {
+		t.Errorf("expected token cleared after repeated 401, got %q", c.GetToken())
+	}
+}
+
+// 重放返回其他非 2xx（如 403）：响应体经正常路径读取并关闭（无泄漏），
+// 错误如实反映重放响应的状态与消息，且不误清令牌。
+func TestDoRequest401RefreshReplayNon2xxSurfacesStatus(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	storageDir := filepath.Join(tmp, "practice")
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts := &TokenStorage{storageDir: storageDir}
+	if err := ts.SaveRefreshToken("r1"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/refresh" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer newtok" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":403,"msg":"forbidden"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":401,"msg":"unauthorized"}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	c.SetToken("oldtok")
+	err := c.doRequest("GET", "/users", nil, nil)
+	if err == nil {
+		t.Fatal("expected error when replay returns 403")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T: %v", err, err)
+	}
+	if apiErr.Code != 403 || apiErr.Message != "forbidden" {
+		t.Errorf("expected replay 403 surfaced as server error, got code=%d msg=%q", apiErr.Code, apiErr.Message)
+	}
+	// 403 表示令牌有效但无权限，不应误清令牌。
+	if c.GetToken() != "newtok" {
+		t.Errorf("expected token preserved on 403 replay, got %q", c.GetToken())
+	}
+	// 重放后 refresh token 已轮换落盘。
+	if got := ts.LoadRefreshToken(); got != "r2" {
+		t.Errorf("rotated refresh token not persisted: got %q, want r2", got)
+	}
+}
+
 func TestDoRequestCacheInvalidate(t *testing.T) {
 	var mu sync.Mutex
 	bankHits := 0
@@ -215,5 +353,102 @@ func TestDoRequestCacheInvalidate(t *testing.T) {
 	defer mu.Unlock()
 	if bankHits != 2 {
 		t.Errorf("expected cache invalidation after POST, got %d server hits", bankHits)
+	}
+}
+
+// 回归：/banks/{id}/export 必须经由统一入口 doRequestWithContext，享受 5xx 重试。
+// 旧实现手工 http.NewRequest + client.Do，首个 503 即失败、无任何重试。
+func TestFetchBankExportRawRetries5xx(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		n := hits
+		mu.Unlock()
+		if n < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"bank_id":7,"display_name":"Bank 7","questions":[]}}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	raw, err := c.fetchBankExportRaw(7)
+	if err != nil {
+		t.Fatalf("expected success after 5xx retries, got %v", err)
+	}
+	var sbd ServerBankData
+	if err := json.Unmarshal(raw, &sbd); err != nil {
+		t.Fatalf("raw payload not decodable as ServerBankData: %v", err)
+	}
+	if sbd.BankID != 7 || sbd.DisplayName != "Bank 7" {
+		t.Errorf("unexpected payload: %+v", sbd)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 3 {
+		t.Errorf("expected 3 server hits (2x503 + 200), got %d", hits)
+	}
+}
+
+// 回归：令牌过期时 /banks/{id}/export 必须走统一入口的 401 自动刷新与重放。
+// 旧实现直接把手工请求收到的 401 当失败返回，不会刷新令牌重试。
+func TestFetchBankExportRaw401RefreshReplay(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp) // NewTokenStorage fallback root: $XDG_CONFIG_HOME/practice
+	storageDir := filepath.Join(tmp, "practice")
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts := &TokenStorage{storageDir: storageDir}
+	if err := ts.SaveRefreshToken("r1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var seenTokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/refresh" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"data":{"token":"newtok","refresh_token":"r2"}}`))
+			return
+		}
+		mu.Lock()
+		seenTokens = append(seenTokens, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") == "Bearer newtok" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"bank_id":3,"display_name":"Bank 3","questions":[]}}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":401,"msg":"unauthorized"}`))
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	c.SetToken("oldtok")
+	raw, err := c.fetchBankExportRaw(3)
+	if err != nil {
+		t.Fatalf("expected 401 refresh replay to succeed, got %v", err)
+	}
+	var sbd ServerBankData
+	if err := json.Unmarshal(raw, &sbd); err != nil {
+		t.Fatalf("raw payload not decodable as ServerBankData: %v", err)
+	}
+	if sbd.BankID != 3 {
+		t.Errorf("unexpected payload: %+v", sbd)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenTokens) != 2 || seenTokens[0] != "Bearer oldtok" || seenTokens[1] != "Bearer newtok" {
+		t.Errorf("expected [oldtok newtok], got %v", seenTokens)
+	}
+	// 轮换后的 refresh_token 必须落盘（与统一入口的刷新路径一致）。
+	if got := ts.LoadRefreshToken(); got != "r2" {
+		t.Errorf("rotated refresh token not persisted: got %q, want r2", got)
 	}
 }

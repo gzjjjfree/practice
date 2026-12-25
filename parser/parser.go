@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,12 +18,23 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// OptionMap maps option labels (A-I) to text.
+// OptionLabels 是全链路统一的选项标签集合（A–L，共 12 个），为唯一权威定义：
+// parser（解析/表头识别）、core（转换/判分）、UI（添加/编辑/保存）与 export
+// （Excel 导出列）均引用此列表，避免各环节上限不一致导致选项被静默丢弃。
+// 只读：任何包不得对该切片做 append/修改。
+var OptionLabels = []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"}
+
+// OptionMap maps option labels (see OptionLabels, A-L) to text.
 type OptionMap map[string]string
 
 // QuestionItem is an internal parsed question struct used for JSON serialization.
+//
+// ID 为字符串形态的稳定标识：解析器生成的题目使用位置序号（"1"、"2"…），
+// 用户手动新增的题目使用 UUID v4（见 practiceRelated.generateNewQuestionID）。
+// 错题集/答题记录等影子文件均以 ID 为 key，位置性编号在删题/重导入后会复用
+// 旧 ID 导致记录错位，UUID 形态则保证全局唯一且稳定。
 type QuestionItem struct {
-	ID         int       `json:"id"`
+	ID         string    `json:"id"`
 	Type       string    `json:"type"`
 	Content    string    `json:"content"`
 	Answer     string    `json:"answer"`
@@ -30,6 +42,37 @@ type QuestionItem struct {
 	SheetName  string    `json:"sheetName,omitempty"`
 	RawIndex   int       `json:"rawIndex"`
 	Difficulty string    `json:"difficulty,omitempty"`
+}
+
+// UnmarshalJSON 兼容两种 ID 形态：历史题库 JSON 与服务器 /export 响应中
+// id 为数字（如 "id": 5），新版稳定 ID 为字符串（如 "id": "550e8400-…"）。
+// 统一解析为字符串存储；缺失或 null 时保持零值空串。
+func (q *QuestionItem) UnmarshalJSON(data []byte) error {
+	type alias QuestionItem
+	aux := struct {
+		*alias
+		ID json.RawMessage `json:"id"`
+	}{
+		alias: (*alias)(q),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(aux.ID)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		q.ID = s
+		return nil
+	}
+	// 数字形态：原样转为字符串（JSON 数字字面量不含空白）
+	q.ID = string(trimmed)
+	return nil
 }
 
 // BankData is the top-level container for a question bank.
@@ -287,6 +330,7 @@ func parseExcelHeaders(rows [][]string) map[string]int {
 	headers := map[string]int{
 		"questionNumber": -1, "questionType": -1, "questionContent": -1, "difficulty": -1, "correctAnswer": -1,
 		"optionA": -1, "optionB": -1, "optionC": -1, "optionD": -1, "optionE": -1, "optionF": -1, "optionG": -1, "optionH": -1, "optionI": -1,
+		"optionJ": -1, "optionK": -1, "optionL": -1,
 		"start": 0,
 	}
 
@@ -305,6 +349,9 @@ func parseExcelHeaders(rows [][]string) map[string]int {
 		"optionG":         {"选项g", "g选项", "g"},
 		"optionH":         {"选项h", "h选项", "h"},
 		"optionI":         {"选项i", "i选项", "i"},
+		"optionJ":         {"选项j", "j选项", "j"},
+		"optionK":         {"选项k", "k选项", "k"},
+		"optionL":         {"选项l", "l选项", "l"},
 	}
 
 	maxHeaderSearchRows := 35
@@ -415,7 +462,7 @@ func parseExcelFromOpenedFile(f *excelize.File, storageKey string) (*BankData, e
 			}
 
 			qObj := QuestionItem{
-				ID:         globalIdCounter,
+				ID:         strconv.Itoa(globalIdCounter),
 				Type:       qType,
 				Content:    strings.TrimSpace(row[headers["questionContent"]]),
 				Options:    make(OptionMap),
@@ -428,7 +475,7 @@ func parseExcelFromOpenedFile(f *excelize.File, storageKey string) (*BankData, e
 				qObj.Answer = strings.TrimSpace(row[headers["correctAnswer"]])
 			}
 
-			optionKeys := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"}
+			optionKeys := OptionLabels
 			hasFoundOriginalOptions := false
 
 			for _, key := range optionKeys {
@@ -484,8 +531,8 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 	idCounter := 1
 
 	questionReg := regexp.MustCompile(`^(\d+)\s*[\.、](.*)`)
-	optionsReg := regexp.MustCompile(`(?:^|\s+)([A-I])[\.、]`)
-	ansReg := regexp.MustCompile(`[（(]\s*([A-I√✓xX✗×对错])\s*[）)]`)
+	optionsReg := regexp.MustCompile(`(?:^|\s+)([A-L])[\.、]`)
+	ansReg := regexp.MustCompile(`[（(]\s*([A-L√✓xX✗×对错])\s*[）)]`)
 	blankReg := regexp.MustCompile(`\s+([\x{4e00}-\x{9fa5}a-zA-Z0-9]+)`)
 	endNumReg := regexp.MustCompile(`(\d+[\d\-\.~/]*\d*)$`)
 	parenBlankReg := regexp.MustCompile(`[（(]\s+([^（()）]+?)\s+[）)]`)
@@ -519,11 +566,11 @@ func parseTxtContentDirect(content string, storageKey string) (*BankData, error)
 			}
 			qContent := match[2]
 			currentQuestion = &QuestionItem{
-				ID: idCounter, Type: currentType, Content: qContent,
+				ID: strconv.Itoa(idCounter), Type: currentType, Content: qContent,
 				Options: make(OptionMap), RawIndex: idx + 1, Difficulty: "普通",
 			}
 			idCounter++
-			for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+			for _, k := range OptionLabels {
 				currentQuestion.Options[k] = ""
 			}
 

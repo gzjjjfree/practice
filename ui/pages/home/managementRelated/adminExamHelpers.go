@@ -1,10 +1,6 @@
 package managementRelated
 
 import (
-	"strconv"
-	"strings"
-	"sync"
-	"time"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
@@ -12,6 +8,10 @@ import (
 	"github.com/gzjjjfree/practice/core"
 	"github.com/gzjjjfree/practice/customElements"
 	"github.com/gzjjjfree/practice/network"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 )
 
 // ==================== 题型/答案线格式规范化 ====================
@@ -58,13 +58,14 @@ func uiQuestionType(t string) string {
 	}
 }
 
-// isOptionLabelRun 报告字符串是否全部为选项标签 A-I（与 core.isAllOptionLabels 同口径）。
+// isOptionLabelRun 报告字符串是否全部为选项标签 A-L（与 core.isAllOptionLabels 同口径，
+// 即 core.OptionLabels 全集）。
 func isOptionLabelRun(s string) bool {
 	if s == "" {
 		return false
 	}
 	for _, r := range s {
-		if r < 'A' || r > 'I' {
+		if r < 'A' || r > 'L' {
 			return false
 		}
 	}
@@ -113,8 +114,6 @@ func joinAnswersForWire(qType string, answers []string) string {
 	return strings.Join(answers, "")
 }
 
-
-
 // throttleFunc 节流函数包装器，限制回调函数的执行频率。
 //
 // 功能说明：
@@ -141,28 +140,43 @@ func throttleFunc(fn func(), wait time.Duration) func() {
 	}
 }
 
-// debounceFunc 防抖函数包装器，在最后一次调用后延迟执行。
+// throttleFuncWithTrailing 带尾调用的节流函数包装器。
 //
 // 功能说明：
-// 使用防抖（debouncing）模式，在指定延迟时间内不再触发时再执行回调。
-// 适用于用户操作结束后的事件处理（如搜索框输入完成、窗口调整等）。
+// 在 throttleFunc 的基础上增加尾调用（trailing edge）：若在节流窗口期内
+// 多次触发，仅在窗口期结束后执行一次回调，保证最后一次勾选变更一定会
+// 触发刷新，而不会被窗口期内的抑制而丢失。适用于高频 UI 筛选场景。
 //
 // 输入参数：
 //   - fn: func()，要包装执行的函数。
-//   - wait: time.Duration，防抖等待时间。
+//   - wait: time.Duration，节流等待时间。
 //
 // 返回值：
-//   - func()：包装后的防抖函数。
-func debounceFunc(fn func(), wait time.Duration) func() {
-	var timer *time.Timer
+//   - func()：包装后的节流函数（首次立即执行，窗口期结束后执行一次尾调用）。
+func throttleFuncWithTrailing(fn func(), wait time.Duration) func() {
+	var lastCall time.Time
 	var mu sync.Mutex
+	var timer *time.Timer
 	return func() {
 		mu.Lock()
-		defer mu.Unlock()
+		now := time.Now()
+		if now.Sub(lastCall) >= wait {
+			lastCall = now
+			mu.Unlock()
+			fn()
+			return
+		}
 		if timer != nil {
 			timer.Stop()
 		}
-		timer = time.AfterFunc(wait, fn)
+		timer = time.AfterFunc(wait-now.Sub(lastCall), func() {
+			mu.Lock()
+			lastCall = time.Now()
+			timer = nil
+			mu.Unlock()
+			fn()
+		})
+		mu.Unlock()
 	}
 }
 
@@ -227,6 +241,28 @@ func checkIfQuestionsSelectedFull(ws *AdminExamCreateState) bool {
 	return true
 }
 
+// countSelectedQuestions 统计已选题目的真实数量。
+//
+// 功能说明：
+//
+//	selectedQIDs 可能保留为 false 的键（历史/并行代码路径），len() 会虚高，
+//	因此必须逐项统计值为 true 的题目。
+//
+// 输入参数：
+//   - selected: 已选题目 ID 集合（map[string]bool）。
+//
+// 返回值：
+//   - int：值为 true 的题目数量。
+func countSelectedQuestions(selected map[string]bool) int {
+	count := 0
+	for _, ok := range selected {
+		if ok {
+			count++
+		}
+	}
+	return count
+}
+
 // ==================== 管理员推送考试页面 ====================
 
 // AdminExamCreateState 跟踪多步向导的状态，包含题库来源、已选题目、考试参数、目标用户、模板相关及UI引用等信息。
@@ -282,7 +318,7 @@ type AdminExamCreateState struct {
 	// 目标用户
 	selectedUsers map[int]bool // 已选用户 ID 集合
 	// 模板相关
-	selectedTemplateID int                  // 选中的模板 ID（0 = 未选择）
+	selectedTemplateID int                   // 选中的模板 ID（0 = 未选择）
 	templateDetail     *network.TemplateItem // 模板列表项（含 question_type_distribution，可能为 nil）
 	// 每种题型的自定义数量（从模板加载后可修改）
 	typeCounts map[string]int // 每种题型的数量，key 为题型名称
@@ -373,25 +409,29 @@ func ShowAdminExamCreate(w fyne.Window, state *core.AppState, backToHome func())
 	}
 
 	// 返回按钮（标识符：backBtn，名称："返回"）：点击后返回主页，取消当前考试创建向导。
-	backBtn := customElements.CreateButton(
-		core.AdminBackBtnText,
-		core.BackBtnWidth, core.BackBtnHeight,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.CardBgColor),
-		core.HexColor(core.BorderLightColor),
-		1, 18, false, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	backBtn := customElements.NewButton(customElements.ButtonSpec{
+		Text:        core.AdminBackBtnText,
+		Width:       core.BackBtnWidth,
+		Height:      core.BackBtnHeight,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.CardBgColor),
+		StrokeColor: core.HexColor(core.BorderLightColor),
+		StrokeWidth: 1,
+		TextSize:    18,
+		Bold:        false,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			backToHome()
 		},
-	)
+	})
 
 	titleCenter := customElements.CreateLabel(
 		core.AdminExamCreateTitle,
 		core.HexColor(core.TextPrimaryColor),
-		core.FontSizePageTitle, true, true, false,
+		core.FontSizePageTitle, true, true,
 	)
 
 	topBar := container.NewBorder(nil, nil, backBtn, nil, titleCenter)

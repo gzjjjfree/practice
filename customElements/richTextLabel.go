@@ -16,19 +16,19 @@ type CustomLabel struct {
 	TextSize float32
 	IsBold   bool
 	IsCenter bool
-	WordWrap bool
 }
 
 // CreateLabel 自定义文本元素
-// 参数：文本、颜色、字体大小、是否加粗、是否居中、是否换行
-func CreateLabel(text string, textColor color.Color, textSize float32, isBold bool, isCenter bool, wordWrap bool) *CustomLabel {
+// 参数：文本、颜色、字体大小、是否加粗、是否居中
+// 注意：底层 canvas.Text（fyne v2.8）不支持自动换行，故不提供换行参数；
+// 需要换行时请改用 widget.Label（其 Wrapping 字段经 RichText 生效）。
+func CreateLabel(text string, textColor color.Color, textSize float32, isBold bool, isCenter bool) *CustomLabel {
 	l := &CustomLabel{
 		Text:     text,
 		Color:    textColor,
 		TextSize: textSize,
 		IsBold:   isBold,
 		IsCenter: isCenter,
-		WordWrap: wordWrap,
 	}
 	l.ExtendBaseWidget(l)
 	return l

@@ -1,11 +1,12 @@
 package practiceRelated
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"os"
+	"log/slog"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -72,7 +73,7 @@ func validateQuestionInput(content string, answers []string) error {
 //     - 根据题目类型（填空题或问答题）使用 "、" 连接答案，否则直接拼接答案字符串。
 //  4. 将 BankData 对象序列化为 JSON 数据。
 //  5. 获取存储目录路径，并构造完整的保存文件路径（{StorageKey}.json）。
-//  6. 使用 os.WriteFile 将 JSON 数据写入本地文件，权限设置为 0644。
+//  6. 使用 storageRelated.AtomicWriteFileWithChecksum 原子写入（temp+rename、0600、带 SHA-256 校验和），与全项目其他写入路径统一。
 func SyncStateToDisk(state *core.AppState) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -87,7 +88,6 @@ func SyncStateToDisk(state *core.AppState) (err error) {
 	}
 
 	for i, q := range state.Questions {
-		idInt, _ := strconv.Atoi(q.ID)
 		optMap := make(map[string]string)
 		for _, opt := range q.Options {
 			optMap[opt.Label] = opt.Text
@@ -101,7 +101,7 @@ func SyncStateToDisk(state *core.AppState) (err error) {
 		}
 
 		bankData.Questions[i] = parser.QuestionItem{
-			ID:         idInt,
+			ID:         q.ID,
 			Type:       q.Type,
 			Content:    q.Content,
 			Answer:     ansStr,
@@ -118,7 +118,7 @@ func SyncStateToDisk(state *core.AppState) (err error) {
 
 	storageDir := storageRelated.GetStorageDir()
 	absoluteSavePath := filepath.Join(storageDir, state.CurrentStorageKey+".json")
-	return os.WriteFile(absoluteSavePath, jsonData, 0644)
+	return storageRelated.AtomicWriteFileWithChecksum(absoluteSavePath, jsonData)
 }
 
 // CloneQuestionForEdit 深度克隆一道题目，以避免在编辑过程中修改全局状态。
@@ -191,61 +191,78 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 	editQ := CloneQuestionForEdit(q)
 
 	// btnAddOption：增加选项按钮。用于在单选/多选题中动态添加新的选项（如 E, F, G 等），最多支持到 L 选项。
-	btnAddOption := customElements.CreateButton(
-		"增加选项", 90, 35,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.ColorWarningBg),
-		core.HexColor(core.ColorWarningBg),
-		1.5, 18,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		nil,
-	)
+	btnAddOption := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "增加选项",
+		Width:       90,
+		Height:      35,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.ColorWarningBg),
+		StrokeColor: core.HexColor(core.ColorWarningBg),
+		StrokeWidth: 1.5,
+		TextSize:    18,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    nil,
+	})
 
 	// btnAddQuestion：新增题目按钮。点击后弹出提示信息，准备进入新增题目的流程。
-	btnAddQuestion := customElements.CreateButton(
-		"新增题目", 90, 35,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.ColorCorrectBorder),
-		core.HexColor(core.ColorCorrectBorder),
-		1.5, 18,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		func() {
+	btnAddQuestion := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "新增题目",
+		Width:       90,
+		Height:      35,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.ColorCorrectBorder),
+		StrokeColor: core.HexColor(core.ColorCorrectBorder),
+		StrokeWidth: 1.5,
+		TextSize:    18,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped: func() {
 			showAddQuestionDialog(w, state, onRefresh)
-		})
+		},
+	})
 
 	// btnSave：保存本题按钮。用于将当前编辑的题目内容、选项和答案保存到内存状态及本地存储中。
-	btnSave := customElements.CreateButton(
-		"保存本题", 90, 35,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1.5, 18,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		nil,
-	)
+	btnSave := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "保存本题",
+		Width:       90,
+		Height:      35,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1.5,
+		TextSize:    18,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    nil,
+	})
 
 	// btnDelete：删除本题按钮。点击后弹出确认对话框，确认后永久删除当前题目并更新本地存储。
-	btnDelete := customElements.CreateButton(
-		"删除本题", 90, 35,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.ColorWrongBorder),
-		core.HexColor(core.ColorWrongBorder),
-		1.5, 18,
-		true, false,
-		fyne.TextAlignCenter, // 👈 居中对齐
-		fyne.TextWrapOff,     // 👈 不换行
-		fyne.TextTruncateOff, // 👈 不换行（截断）
-		nil,
-	)
+	btnDelete := customElements.NewButton(customElements.ButtonSpec{
+		Text:        "删除本题",
+		Width:       90,
+		Height:      35,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.ColorWrongBorder),
+		StrokeColor: core.HexColor(core.ColorWrongBorder),
+		StrokeWidth: 1.5,
+		TextSize:    18,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter, // 👈 居中对齐
+		Wrap:        fyne.TextWrapOff,     // 👈 不换行
+		Truncation:  fyne.TextTruncateOff, // 👈 不换行（截断）
+		OnTapped:    nil,
+	})
 
 	// 4. 将这 4 个按钮组合成一个整齐的面板（例如 2x2 网格或左右 HBox），并用 container.NewCenter 包裹实现整体居中
 	btnRow1 := container.NewHBox(btnAddOption, container.NewGridWrap(fyne.NewSize(15, 1)), btnAddQuestion)
@@ -425,7 +442,8 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 		refreshOptionsUI()
 
 		btnAddOption.OnTapped = func() {
-			labels := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"}
+			// 上限与保存/重载/判分全链路一致（core.OptionLabels，A–L）
+			labels := core.OptionLabels
 			if len(editQ.Options) < len(labels) {
 				newLabel := labels[len(editQ.Options)]
 				editQ.Options = append(editQ.Options, core.Option{Label: newLabel, Text: ""})
@@ -442,7 +460,9 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 				return
 			}
 			editQ.Content = content
-			labels := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J"}
+			// 保存时的标签上限必须与添加按钮/重载/判分一致（A–L），
+			// 否则 K、L 选项会被静默丢弃，且含 J–L 的多选答案无法拆分判分。
+			labels := core.OptionLabels
 
 			var newValidOptions []core.Option
 			oldToNewMap := make(map[string]string)
@@ -567,11 +587,15 @@ func RenderCorrectionCard(w fyne.Window, state *core.AppState, q core.Question, 
 //   - onRefresh: func()，保存操作完成后的刷新回调函数。
 //
 // 核心业务逻辑：
-//  1. 遍历 state.Questions，找到与 editQ.ID 相同的原始题目并替换为 editQ。
-//  2. 更新 state.CurrentList 中当前索引位置（state.Index）的题目为 editQ。
-//  3. 调用 SyncStateToDisk(state) 将修改同步到本地存储。
+//  1. 在 ModeMu 内遍历 state.Questions，找到与 editQ.ID 相同的原始题目并替换为 editQ。
+//  2. 在 ModeMu 内按 ID 在 state.CurrentList 中定位同 ID 题目并替换为 editQ（不依赖 state.Index，
+//     避免过期索引越界 panic 或列表变动后错位覆盖另一道题）。
+//  3. 解锁后调用 SyncStateToDisk(state) 将修改同步到本地存储（锁内不做落盘）。
 //  4. 如果发生错误，则通过 dialog.ShowError 显示保存失败的错误信息并返回。
-//  5. 如果成功，则通过 customElements.ShowCustomInformation 显示成功提示，并调用 onRefresh() 刷新 UI。
+//  5. 保存成功后调用 storageRelated.InvalidateQuestionRecord 清除该题 ID 的旧答题
+//     记录与错题标记：旧记录会按新答案重新判分，导致统计与错题集和新答案不一致。
+//  6. 如果成功，则通过 customElements.ShowCustomInformation 显示成功提示（有清除时
+//     附说明），并调用 onRefresh() 刷新 UI。
 func ExecuteSave(w fyne.Window, state *core.AppState, editQ core.Question, onRefresh func()) {
 	// 统一兜底：清理控制字符并按 rune 安全截断（调用方已校验，此处为防御性处理）
 	editQ.Content = parser.TruncateRunes(parser.SanitizeText(editQ.Content), maxQuestionContentLen)
@@ -581,6 +605,12 @@ func ExecuteSave(w fyne.Window, state *core.AppState, editQ core.Question, onRef
 	for i, a := range editQ.Answers {
 		editQ.Answers[i] = parser.TruncateRunes(parser.SanitizeText(a), maxAnswerLen)
 	}
+	// 在 ModeMu 内原位替换 Questions/CurrentList：与 ReplaceCurrentList/
+	// MovePracticeIndex 等锁内访问 CurrentList 的路径互斥，避免与后台自动跳转
+	// 协程及导航操作的数据竞争。锁内不做落盘与 UI 刷新：SyncStateToDisk 与
+	// InvalidateQuestionRecord 均在解锁后调用（后者内部自取 ModeMu→
+	// PracticeRecordsMu，再独立取 SetsMu，不与本锁嵌套）。
+	state.ModeMu.Lock()
 	for i, origQ := range state.Questions {
 		if origQ.ID == editQ.ID {
 			state.Questions[i] = editQ
@@ -588,13 +618,32 @@ func ExecuteSave(w fyne.Window, state *core.AppState, editQ core.Question, onRef
 		}
 	}
 
-	state.CurrentList[state.Index] = editQ
+	// 按 ID 在 CurrentList 中定位后替换，不依赖 state.Index：
+	// Index 可能过期（题目被删后列表变短）导致越界 panic，也可能因列表变动
+	// （翻页/删除/重载）指向另一道题，造成错位覆盖。遍历切片自带越界保护；
+	// 未找到匹配 ID 时跳过写入（该题可能已从当前练习列表中移除）。
+	for i := range state.CurrentList {
+		if state.CurrentList[i].ID == editQ.ID {
+			state.CurrentList[i] = editQ
+			break
+		}
+	}
+	state.ModeMu.Unlock()
 
 	if err := SyncStateToDisk(state); err != nil {
+		// 弹窗前留痕：题目编辑落盘失败属于系统故障，必须落日志便于线上诊断。
+		slog.Error("failed to save edited question", "questionID", editQ.ID, "bank", state.CurrentStorageKey, "err", err)
 		dialog.ShowError(fmt.Errorf("保存失败: %v", err), w)
 		return
 	}
-	customElements.ShowCustomInformation("成功", "本题修改已生效并保存至题库", w)
+
+	// 题目答案被修改后，旧答题记录会按新答案重新判分，统计与错题集和新答案
+	// 不一致；保存成功后清除该题 ID 的记录与错题标记并落盘。
+	msg := "本题修改已生效并保存至题库"
+	if storageRelated.InvalidateQuestionRecord(state, editQ.ID) {
+		msg += "；该题原答题记录与错题标记已清除，需重新作答"
+	}
+	customElements.ShowCustomInformation("成功", msg, w)
 	onRefresh()
 }
 
@@ -632,16 +681,13 @@ func ExecuteDelete(w fyne.Window, state *core.AppState, targetID string, onRefre
 			newList = append(newList, q)
 		}
 	}
-	state.CurrentList = newList
-
-	if state.Index >= len(state.CurrentList) {
-		state.Index = len(state.CurrentList) - 1
-		if state.Index < 0 {
-			state.Index = 0
-		}
-	}
+	// 在 ModeMu 内原子替换 CurrentList 并收敛 Index，避免后台自动跳转协程
+	// 读到旧/新长度或 Index 越界（Delete 后若当前题被删则落到最后一题/空列表）。
+	state.ReplaceCurrentList(newList)
 
 	if err := SyncStateToDisk(state); err != nil {
+		// 弹窗前留痕：题目删除落盘失败属于系统故障，必须落日志便于线上诊断。
+		slog.Error("failed to save question list after deletion", "questionID", targetID, "bank", state.CurrentStorageKey, "err", err)
 		dialog.ShowError(fmt.Errorf("删除失败: %v", err), w)
 		return
 	}
@@ -725,21 +771,26 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 			}
 
 			// 添加/删除选项按钮面板
-			btnAddOpt := customElements.CreateButton(
-				"添加选项", 80, 30,
-				core.HexColor(core.TextPrimaryColor),
-				core.HexColor(core.ColorCorrectBorder),
-				core.HexColor(core.ColorCorrectBorder),
-				1.5, 16,
-				true, false,
-				fyne.TextAlignCenter,
-				fyne.TextWrapOff,
-				fyne.TextTruncateOff,
-				nil,
-			)
+			btnAddOpt := customElements.NewButton(customElements.ButtonSpec{
+				Text:        "添加选项",
+				Width:       80,
+				Height:      30,
+				TextColor:   core.HexColor(core.TextPrimaryColor),
+				BgColor:     core.HexColor(core.ColorCorrectBorder),
+				StrokeColor: core.HexColor(core.ColorCorrectBorder),
+				StrokeWidth: 1.5,
+				TextSize:    16,
+				Bold:        true,
+				Disabled:    false,
+				Align:       fyne.TextAlignCenter,
+				Wrap:        fyne.TextWrapOff,
+				Truncation:  fyne.TextTruncateOff,
+				OnTapped:    nil,
+			})
 
 			btnAddOpt.OnTapped = func() {
-				labels := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"}
+				// 上限与保存/重载/判分全链路一致（core.OptionLabels，A–L）
+				labels := core.OptionLabels
 				if len(qData.options) < len(labels) {
 					newLabel := labels[len(qData.options)]
 					qData.options = append(qData.options, core.Option{Label: newLabel, Text: ""})
@@ -807,18 +858,22 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 					lblBtn.Importance = widget.HighImportance
 				}
 
-				btnDelOpt := customElements.CreateButton(
-					"删除", 50, 30,
-					core.HexColor(core.TextPrimaryColor),
-					core.HexColor(core.ColorWrongBorder),
-					core.HexColor(core.ColorWrongBorder),
-					1.5, 16,
-					true, false,
-					fyne.TextAlignCenter,
-					fyne.TextWrapOff,
-					fyne.TextTruncateOff,
-					nil,
-				)
+				btnDelOpt := customElements.NewButton(customElements.ButtonSpec{
+					Text:        "删除",
+					Width:       50,
+					Height:      30,
+					TextColor:   core.HexColor(core.TextPrimaryColor),
+					BgColor:     core.HexColor(core.ColorWrongBorder),
+					StrokeColor: core.HexColor(core.ColorWrongBorder),
+					StrokeWidth: 1.5,
+					TextSize:    16,
+					Bold:        true,
+					Disabled:    false,
+					Align:       fyne.TextAlignCenter,
+					Wrap:        fyne.TextWrapOff,
+					Truncation:  fyne.TextTruncateOff,
+					OnTapped:    nil,
+				})
 
 				btnDelOpt.OnTapped = func() {
 					if len(qData.options) > 2 {
@@ -978,7 +1033,7 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 	saveNewQuestion := func() bool {
 		// 创建新题目
 		newQ := core.Question{
-			ID:      generateNewQuestionID(state),
+			ID:      generateNewQuestionID(),
 			Type:    qData.selectedType,
 			Content: parser.SanitizeText(qData.content),
 			Options: qData.options,
@@ -991,7 +1046,13 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 			newQ.Answers[i] = parser.SanitizeText(a)
 		}
 
-		// 将新题目添加到状态中并保存
+		// 将新题目添加到状态中并保存。
+		// Questions/CurrentList 的变更在 ModeMu 内完成（与 ExecuteSave 同一锁序
+		// 约定）：append 会改写 CurrentList 切片头（len/ptr），必须与后台自动跳转
+		// 协程在锁内读取 len(CurrentList) 的 MovePracticeIndex 互斥；锁内不做
+		// 落盘与 UI 刷新（SyncStateToDisk / InvalidateQuestionRecord 均在解锁后
+		// 调用，后者不与 ModeMu 嵌套 SetsMu）。
+		state.ModeMu.Lock()
 		found := false
 		for i, origQ := range state.Questions {
 			if origQ.ID == newQ.ID {
@@ -1006,13 +1067,37 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 			state.Questions = append(state.Questions, newQ)
 		}
 
-		// 更新CurrentList
-		state.CurrentList = state.Questions
+		// 同步 CurrentList：必须保持为独立切片，严禁 state.CurrentList = state.Questions
+		// （别名共享底层数组会导致任一侧原地修改波及另一侧，且整体替换会丢弃用户
+		// 当前的题型筛选视图、改变 Index 语义）。
+		if found {
+			// 更新分支：按 ID 原位替换（与 ExecuteSave 相同策略）；
+			// CurrentList 中不存在该 ID 时跳过（该题可能不在当前筛选视图中）。
+			for i := range state.CurrentList {
+				if state.CurrentList[i].ID == newQ.ID {
+					state.CurrentList[i] = newQ
+					break
+				}
+			}
+		} else {
+			// 新增分支：追加到 CurrentList 末尾。前缀不变，state.Index 仍指向
+			// 原题目，当前筛选视图也得以保留。
+			state.CurrentList = append(state.CurrentList, newQ)
+		}
+		state.ModeMu.Unlock()
 
 		// 保存到本地存储
 		if err := SyncStateToDisk(state); err != nil {
+			// 弹窗前留痕：新增题目落盘失败属于系统故障，必须落日志便于线上诊断。
+			slog.Error("failed to save new question", "questionID", newQ.ID, "bank", state.CurrentStorageKey, "err", err)
 			customElements.ShowCustomInformation("错误", fmt.Sprintf("保存失败: %v", err), w)
 			return false // 保存失败，保持对话框打开
+		}
+
+		if found {
+			// 更新分支等同于编辑已有题目：旧答题记录会按新题重新判分，
+			// 须同步失效该题 ID 的记录与错题标记（与 ExecuteSave 一致）。
+			storageRelated.InvalidateQuestionRecord(state, newQ.ID)
 		}
 
 		customElements.ShowCustomInformation("成功", "新题目已添加并保存至题库", w)
@@ -1036,22 +1121,44 @@ func showAddQuestionDialog(w fyne.Window, state *core.AppState, onRefresh func()
 	}, w)
 }
 
-// generateNewQuestionID 生成新的题目ID
-func generateNewQuestionID(state *core.AppState) string {
-	if len(state.Questions) == 0 {
-		return "1"
+// isNumericQuestionID 判断题目 ID 是否为数字形态（历史位置性编号，如 "1"、"51"）。
+// UUID 形态的稳定 ID 返回 false；UI 据此决定题目编号的展示方式
+// （数字 ID 直接展示，UUID 回退为位置序号，避免整串 UUID 撑爆界面）。
+func isNumericQuestionID(id string) bool {
+	if id == "" {
+		return false
 	}
-
-	// 找到最大的ID
-	maxID := 0
-	for _, q := range state.Questions {
-		id, err := strconv.Atoi(q.ID)
-		if err == nil && id > maxID {
-			maxID = id
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return false
 		}
 	}
+	return true
+}
 
-	return strconv.Itoa(maxID + 1)
+// generateNewQuestionID 生成新的题目ID：随机 UUID v4。
+//
+// 旧实现为 max+1 位置性编号：ID 依赖题目集合的当前状态，删除题目后
+// 新题会复用已删题目的 ID，而错题集/答题记录/收藏集均以 ID 为 key，
+// 旧记录会因此映射到错误的题目（重导入/删题后记录错位）。UUID 形态
+// 全局唯一且与位置无关，杜绝 ID 复用。
+func generateNewQuestionID() string {
+	return newUUIDv4()
+}
+
+// newUUIDv4 基于 crypto/rand 生成 RFC 4122 v4 UUID 字符串（无第三方依赖）。
+func newUUIDv4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand 失败极为罕见（系统熵源故障）；兜底用纳秒时间戳
+		// 填充，保证函数仍可用且实际唯一性不受影响。
+		var ts [8]byte
+		binary.LittleEndian.PutUint64(ts[:], uint64(time.Now().UnixNano()))
+		copy(b[:], ts[:])
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // ShowEditBankNameDialog 显示修改题库名称对话框
@@ -1071,8 +1178,32 @@ func ShowEditBankNameDialog(w fyne.Window, state *core.AppState, onRefresh func(
 				customElements.ShowCustomInformation("提示", "题库名称不能为空", w)
 				return false
 			}
+			// 清洗新名称：CurrentFileName 会直接拼入 "{名称}_错题集.json" 等影子
+			// 文件路径，必须去除路径分隔符/控制字符/".." 以防路径穿越。
+			newName = storageRelated.SanitizeBankName(newName)
+			if newName == "" {
+				customElements.ShowCustomInformation("提示", "题库名称不能为空或仅包含非法字符", w)
+				return false
+			}
+
+			// 影子文件（错题集/收藏集/答题记录）以旧显示名命名，必须在改名前
+			// 同步重命名，否则旧文件成为孤儿、新名称找不到它们，错题/收藏/
+			// 记录会看似全部丢失。先重命名影子文件再写题库主文件；若主文件
+			// 写入失败则回滚影子文件，保持两者一致。
+			oldName := state.CurrentFileName
+			if err := storageRelated.RenameShadowFiles(oldName, newName); err != nil {
+				// 弹窗前留痕：影子文件重命名失败会导致错题/收藏/记录与题库脱钩。
+				slog.Error("failed to rename shadow files on bank rename", "oldName", oldName, "newName", newName, "err", err)
+				dialog.ShowError(fmt.Errorf("修改题库名称失败: %v", err), w)
+				return false
+			}
+
 			state.CurrentFileName = newName
 			if err := SyncStateToDisk(state); err != nil {
+				// 弹窗前留痕：改名后主文件写盘失败（影子文件已回滚），必须落日志。
+				slog.Error("failed to save bank file during rename, rolling back", "oldName", oldName, "newName", newName, "err", err)
+				_ = storageRelated.RenameShadowFiles(newName, oldName)
+				state.CurrentFileName = oldName
 				dialog.ShowError(fmt.Errorf("修改题库名称失败: %v", err), w)
 				return false
 			}
@@ -1101,6 +1232,15 @@ func ShowAddNewBankDialog(w fyne.Window, state *core.AppState, onRefresh func())
 				customElements.ShowCustomInformation("提示", "题库名称不能为空", w)
 				return false
 			}
+			// 清洗题库名称：去除路径分隔符/控制字符/".."，防止拼接存储 key 与
+			// 影子文件名（{名称}_错题集.json 等）时逃逸出存储目录或注入文件名。
+			// 清洗后的名称同时用于 DisplayName 与 CurrentFileName，确保重新加载
+			// 题库后（CurrentFileName 取自 DisplayName）影子文件路径依然安全。
+			bankName = storageRelated.SanitizeBankName(bankName)
+			if bankName == "" {
+				customElements.ShowCustomInformation("提示", "题库名称不能为空或仅包含非法字符", w)
+				return false
+			}
 
 			newStorageKey := fmt.Sprintf("jsonData_%s_%d", bankName, time.Now().UnixNano()/int64(time.Millisecond))
 			bankData := parser.BankData{
@@ -1111,32 +1251,28 @@ func ShowAddNewBankDialog(w fyne.Window, state *core.AppState, onRefresh func())
 
 			jsonData, err := json.Marshal(bankData)
 			if err != nil {
+				// 弹窗前留痕：新建题库序列化失败属于系统故障，必须落日志。
+				slog.Error("failed to marshal new bank data", "bankName", bankName, "err", err)
 				dialog.ShowError(fmt.Errorf("创建题库失败: %v", err), w)
 				return false
 			}
 
 			storageDir := storageRelated.GetStorageDir()
 			absoluteSavePath := filepath.Join(storageDir, newStorageKey+".json")
-			if err := os.WriteFile(absoluteSavePath, jsonData, 0644); err != nil {
+			if err := storageRelated.AtomicWriteFileWithChecksum(absoluteSavePath, jsonData); err != nil {
+				// 弹窗前留痕：新建题库写盘失败属于系统故障，必须落日志。
+				slog.Error("failed to write new bank file", "path", absoluteSavePath, "err", err)
 				dialog.ShowError(fmt.Errorf("保存题库文件失败: %v", err), w)
 				return false
 			}
 
-			// 切换到新题库
+			// 切换到新题库：必须完整重置所有会话级状态（ModeRecords/ModeIndices/
+			// Title/UserAnswers/Submitted 等）。只清 PracticeRecords 会残留旧题库
+			// 数据，SavePracticeProgress 随后会把它们写进新题库的答题记录文件，
+			// 造成数据污染。
 			state.CurrentStorageKey = newStorageKey
 			state.CurrentFileName = bankName
-			state.Questions = []core.Question{}
-			state.CurrentList = []core.Question{}
-			state.SetsMu.Lock()
-			state.WrongSet = make(map[string]bool)
-			state.FavSet = make(map[string]bool)
-			state.SetsMu.Unlock()
-			state.ModeMu.Lock()
-			state.Index = 0
-			state.PracticeRecordsMu.Lock()
-			state.PracticeRecords = make(map[string]string)
-			state.PracticeRecordsMu.Unlock()
-			state.ModeMu.Unlock()
+			state.ResetPracticeSession()
 
 			storageRelated.RefreshLocalFilesList(state)
 			customElements.ShowCustomInformation("成功", "新题库创建成功并已切换", w)

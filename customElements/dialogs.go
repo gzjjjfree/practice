@@ -33,15 +33,21 @@ func emptyCell() *canvas.Rectangle {
 func ShowCustomConfirm(title string, confirm string, dismiss string, content fyne.CanvasObject, callback func(bool) bool, parent fyne.Window) {
 	var d dialog.Dialog
 
-	btnConfirm := CreateButton(
-		confirm, 120, 42,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnConfirm := NewButton(ButtonSpec{
+		Text:        confirm,
+		Width:       120,
+		Height:      42,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if callback != nil {
 				closeDialog := callback(true)
 				if closeDialog && d != nil {
@@ -49,17 +55,23 @@ func ShowCustomConfirm(title string, confirm string, dismiss string, content fyn
 				}
 			}
 		},
-	)
+	})
 
-	btnCancel := CreateButton(
-		dismiss, 120, 42,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.SectionBgColor),
-		core.HexColor(core.SectionBgColor),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnCancel := NewButton(ButtonSpec{
+		Text:        dismiss,
+		Width:       120,
+		Height:      42,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.SectionBgColor),
+		StrokeColor: core.HexColor(core.SectionBgColor),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if callback != nil {
 				callback(false)
 			}
@@ -67,7 +79,7 @@ func ShowCustomConfirm(title string, confirm string, dismiss string, content fyn
 				d.Hide()
 			}
 		},
-	)
+	})
 
 	spacer := container.NewGridWrap(fyne.NewSize(core.DialogButtonGap, 1))
 	btnGroup := container.NewHBox(btnCancel, spacer, btnConfirm)
@@ -132,20 +144,26 @@ func ShowCustomConfirm(title string, confirm string, dismiss string, content fyn
 func ShowCustomInformation(title, message string, parent fyne.Window) {
 	var d dialog.Dialog
 
-	btnOk := CreateButton(
-		"确定", 120, 42,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnOk := NewButton(ButtonSpec{
+		Text:        "确定",
+		Width:       120,
+		Height:      42,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if d != nil {
 				d.Hide()
 			}
 		},
-	)
+	})
 
 	msgText := widget.NewRichText(&widget.TextSegment{
 		Text: message,
@@ -333,16 +351,25 @@ func ShowTimePickerDialog(parent fyne.Window, defaultTime time.Time, onConfirm f
 
 	// 创建日期按钮的辅助函数
 	createDayButton := func(text string, isSelected bool, onClick func(int), textColor, bgColor, borderColor string) *CustomButton {
-		return CreateButton(
-			text, 38, 35,
-			core.HexColor(textColor), core.HexColor(bgColor), core.HexColor(borderColor),
-			2, core.FontSizeBody, true, false,
-			fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-			func() {
+		return NewButton(ButtonSpec{
+			Text:        text,
+			Width:       38,
+			Height:      35,
+			TextColor:   core.HexColor(textColor),
+			BgColor:     core.HexColor(bgColor),
+			StrokeColor: core.HexColor(borderColor),
+			StrokeWidth: 2,
+			TextSize:    core.FontSizeBody,
+			Bold:        true,
+			Disabled:    false,
+			Align:       fyne.TextAlignCenter,
+			Wrap:        fyne.TextWrapOff,
+			Truncation:  fyne.TextTruncateOff,
+			OnTapped: func() {
 				dayNum, _ := strconv.Atoi(text)
 				onClick(dayNum)
 			},
-		)
+		})
 	}
 
 	var calendarContainer *fyne.Container
@@ -440,8 +467,6 @@ func ShowTimePickerDialog(parent fyne.Window, defaultTime time.Time, onConfirm f
 		}
 	}
 
-
-
 	// 日期输入变化时更新按钮状态
 	dayEntry.OnChanged = func(s string) {
 		var val int
@@ -499,15 +524,21 @@ func ShowTimePickerDialog(parent fyne.Window, defaultTime time.Time, onConfirm f
 	)
 
 	// 确认按钮
-	btnConfirm := CreateButton(
-		"确定", 80, 36,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnConfirm := NewButton(ButtonSpec{
+		Text:        "确定",
+		Width:       80,
+		Height:      36,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if onConfirm != nil {
 				// 构建选中的完整时间
 				resultTime := time.Date(
@@ -525,23 +556,29 @@ func ShowTimePickerDialog(parent fyne.Window, defaultTime time.Time, onConfirm f
 				d.Hide()
 			}
 		},
-	)
+	})
 
 	// 取消按钮
-	btnCancel := CreateButton(
-		"取消", 80, 36,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.SectionBgColor),
-		core.HexColor(core.SectionBgColor),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnCancel := NewButton(ButtonSpec{
+		Text:        "取消",
+		Width:       80,
+		Height:      36,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.SectionBgColor),
+		StrokeColor: core.HexColor(core.SectionBgColor),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if d != nil {
 				d.Hide()
 			}
 		},
-	)
+	})
 
 	spacer := container.NewGridWrap(fyne.NewSize(core.DialogButtonGap, 1))
 	btnGroup := container.NewHBox(btnCancel, spacer, btnConfirm)
@@ -629,15 +666,21 @@ func ShowCustomLoading(title, message string, parent fyne.Window) dialog.Dialog 
 func ShowErrorWithRetry(title, message string, onRetry func(), parent fyne.Window) {
 	var d dialog.Dialog
 
-	btnRetry := CreateButton(
-		"重试", 120, 42,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.BtnPrimaryBg),
-		core.HexColor(core.BtnPrimaryBg),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnRetry := NewButton(ButtonSpec{
+		Text:        "重试",
+		Width:       120,
+		Height:      42,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.BtnPrimaryBg),
+		StrokeColor: core.HexColor(core.BtnPrimaryBg),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if d != nil {
 				d.Hide()
 			}
@@ -645,22 +688,28 @@ func ShowErrorWithRetry(title, message string, onRetry func(), parent fyne.Windo
 				onRetry()
 			}
 		},
-	)
+	})
 
-	btnCancel := CreateButton(
-		"取消", 120, 42,
-		core.HexColor(core.TextPrimaryColor),
-		core.HexColor(core.SectionBgColor),
-		core.HexColor(core.SectionBgColor),
-		1.5, core.FontSizeBody,
-		true, false,
-		fyne.TextAlignCenter, fyne.TextWrapOff, fyne.TextTruncateOff,
-		func() {
+	btnCancel := NewButton(ButtonSpec{
+		Text:        "取消",
+		Width:       120,
+		Height:      42,
+		TextColor:   core.HexColor(core.TextPrimaryColor),
+		BgColor:     core.HexColor(core.SectionBgColor),
+		StrokeColor: core.HexColor(core.SectionBgColor),
+		StrokeWidth: 1.5,
+		TextSize:    core.FontSizeBody,
+		Bold:        true,
+		Disabled:    false,
+		Align:       fyne.TextAlignCenter,
+		Wrap:        fyne.TextWrapOff,
+		Truncation:  fyne.TextTruncateOff,
+		OnTapped: func() {
 			if d != nil {
 				d.Hide()
 			}
 		},
-	)
+	})
 
 	spacer := container.NewGridWrap(fyne.NewSize(core.DialogButtonGap, 1))
 	btnGroup := container.NewHBox(btnCancel, spacer, btnRetry)
@@ -703,4 +752,3 @@ func ShowErrorWithRetry(title, message string, onRetry func(), parent fyne.Windo
 		d.Show()
 	}
 }
-
