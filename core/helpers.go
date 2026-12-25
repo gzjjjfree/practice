@@ -549,6 +549,10 @@ func (state *AppState) Login(username, password string, callback func(success bo
 			// 弹窗前留痕：Token 落盘失败会导致下次启动丢失登录态，且该路径
 			// 不经 HandleAPIError，必须在此记录。
 			slog.Error("failed to save access token after login", "err", err)
+			// 同步清理客户端令牌：APIClient.Login 内部已先行 SetToken(新令牌)，
+			// 落盘失败即本次登录失败；若不清理，后续请求仍会携带该令牌鉴权，
+			// 与 UI 显示的登录失败状态不一致（与 Logout 的清理约定一致）。
+			state.APIClient.SetToken("")
 			dispatchUI(func() { callback(false, "Token保存失败") })
 			return
 		}
@@ -779,7 +783,8 @@ func (state *AppState) SubmitMyExamSubmission(callback func(success bool, result
 
 // RefreshToken refreshes the access token using refresh token.
 // 规范 3.1.2：刷新轮换签发新的 refresh_token（旧令牌立即作废），必须持久化，
-// 否则下次自动刷新会携带已作废令牌而失败。
+// 否则下次自动刷新会携带已作废令牌而失败。持久化失败时显式记录并经回调向
+// 用户报告失败（而非完整成功），避免会话在下次刷新/重启时静默失效。
 func (state *AppState) RefreshToken(refreshToken string, callback func(success bool, token string, msg string)) {
 	go func() {
 		data, err := state.APIClient.RefreshToken(refreshToken)
@@ -792,18 +797,25 @@ func (state *AppState) RefreshToken(refreshToken string, callback func(success b
 			}
 
 			state.Token = data.Token
-			// Save the new access token and the rotated refresh token.
+			// 持久化新的 access token 与轮转后的 refresh token。旧 refresh token
+			// 已被服务端作废：写盘失败时当前会话虽可暂时使用，但下次刷新或重启
+			// 会携带已作废令牌而失败，必须留痕并告知用户。
+			persistFailed := false
 			if data.Token != "" {
 				if err := state.TokenStorage.SaveToken(data.Token); err != nil {
-					// non-critical
-					_ = err
+					slog.Error("failed to save refreshed access token", "err", err)
+					persistFailed = true
 				}
 			}
 			if data.RefreshToken != "" {
 				if err := state.TokenStorage.SaveRefreshToken(data.RefreshToken); err != nil {
-					// non-critical
-					_ = err
+					slog.Error("failed to save rotated refresh token after refresh", "err", err)
+					persistFailed = true
 				}
+			}
+			if persistFailed {
+				callback(false, "", "登录状态保存失败，请重新登录")
+				return
 			}
 			callback(true, data.Token, "Token 刷新成功")
 		})

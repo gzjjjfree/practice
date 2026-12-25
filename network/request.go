@@ -183,8 +183,9 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 	// method.
 	retryableRequest := shouldRetryRequest(method, endpoint)
 	var resp *http.Response
-	// tokenRefreshed guards the 401 auto-refresh: at most one refresh replay per
-	// request, so a replay that is still rejected cannot loop forever.
+	// tokenRefreshed guards the 401 replay: at most one replay per request
+	// (after an auto-refresh or after a stale-baseline replay), so a replay that
+	// is still rejected cannot loop forever.
 	tokenRefreshed := false
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
@@ -206,12 +207,27 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			}
 		}
 
+		// 显式设置 HTTP Host 头为域名（而非 URL 中的 IP:port）：服务端反向代理按域名
+		// Host 头路由分发（FRONTEND_API_GUIDE.md 访问方式：URL 用 IP，域名身份为
+		// gzbao.uk）。req.Host 留空时 net/http 默认取 URL 的 host（即 IP:端口），
+		// 会导致路由异常；此处与 tls.Config.ServerName、证书 SAN 校验（client.go）
+		// 统一引用 ServerHostname，三者不可漂移。tls.Config.ServerName 只影响 SNI
+		// 与证书校验，不会改动 Host 头，故必须在此显式赋值。
+		req.Host = ServerHostname
+
 		// Public auth endpoints omit the Authorization header per FRONTEND_API_GUIDE.md
 		// 3.1.1: /auth/login and /auth/refresh are public — an empty or invalid Bearer is
 		// rejected as "invalid or expired token". All other endpoints send it（注 17.2）.
 		if endpoint != "/auth/login" && endpoint != "/auth/refresh" {
 			req.Header.Set("Authorization", "Bearer "+c.GetToken())
 		}
+
+		// 在请求发出时采样刷新版本基线（紧邻上方令牌读取）：401 处理以此对比。
+		// 若等到收到 401 后再采样，一次在请求在途期间完成的刷新会被折进基线，
+		// 延迟到达的过期 401 就会被当作新鲜 401 处理、触发第二次刷新；该次刷新
+		// 一旦遇到临时故障，还可能清除仍然有效的新凭据。发出时采样保证基线
+		// 不晚于本请求所携带令牌的代际。
+		sentVersion := atomic.LoadInt64(&c.refreshVersion)
 
 		resp, err = c.client.Do(req)
 		if err != nil {
@@ -259,10 +275,20 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 				return newHTTPStatusError(endpoint, 401, string(errBody))
 			}
 
-			startVersion := atomic.LoadInt64(&c.refreshVersion)
+			// 过期 401 判定（对比发出时基线 sentVersion）：若刷新版本在本请求
+			// 在途期间前进，说明其他协程已完成刷新——本 401 属于旧令牌。直接
+			// 用当前令牌重放，不再刷新：存储中的 refresh token 可能已被轮转
+			// 作废，且对过期 401 的第二次刷新一旦临时失败，会误清仍然有效的新
+			// 凭据（见下方清除条件）。
+			if atomic.LoadInt64(&c.refreshVersion) > sentVersion {
+				tokenRefreshed = true
+				attempt--
+				continue
+			}
 
 			c.refreshMu.Lock()
-			if atomic.LoadInt64(&c.refreshVersion) > startVersion {
+			if atomic.LoadInt64(&c.refreshVersion) > sentVersion {
+				// 等待锁期间其他协程已完成刷新。
 				c.refreshMu.Unlock()
 				tokenRefreshed = true
 				attempt--
@@ -270,24 +296,47 @@ func (c *APIClient) doRequestWithContext(ctx context.Context, method, endpoint s
 			}
 
 			refreshed := false
-			if refreshToken := storage.LoadRefreshToken(); refreshToken != "" {
-				if _, refErr := c.refreshTokenLocked(refreshToken); refErr == nil {
-					// RefreshToken already persisted the rotated refresh token;
+			refreshRejected := false
+			refreshToken := storage.LoadRefreshToken()
+			if refreshToken != "" {
+				_, refErr := c.refreshTokenLocked(refreshToken)
+				switch {
+				case refErr == nil:
+					// refreshTokenLocked already persisted the rotated refresh token;
 					// persist the new access token here as well.
-					_ = storage.SaveToken(c.GetToken())
+					if err := storage.SaveToken(c.GetToken()); err != nil {
+						slog.Error("failed to persist refreshed access token after auto-refresh", "err", err)
+					}
 					refreshed = true
+				case isRefreshTokenRejected(refErr):
+					// 服务器明确拒绝 refresh token（规范 3.1.2：401 "invalid
+					// refresh token"；S1：改密码作废后刷新同样 401）。会话不可
+					// 续期，下方清除凭据。
+					refreshRejected = true
+				default:
+					// 临时故障（网络错误、超时、5xx、429 限流、响应体无法解析）：
+					// 不能据此判定凭据失效。保留凭据，后续请求可重试刷新；此处
+					// 清除会把一次网络抖动放大成强制重新登录。
+					slog.Warn("token auto-refresh failed with a non-auth error; credentials kept for retry", "endpoint", endpoint, "err", refErr)
 				}
 			}
 			c.refreshMu.Unlock()
 
 			if !refreshed {
-				if atomic.LoadInt64(&c.refreshVersion) > startVersion {
+				// 持锁期间其他协程可能已完成刷新（本协程的刷新尝试失败，但版本
+				// 已前进）：用新令牌重放。
+				if atomic.LoadInt64(&c.refreshVersion) > sentVersion {
 					tokenRefreshed = true
 					attempt--
 					continue
 				}
-				_ = storage.ClearToken()
-				c.SetToken("")
+				// 仅在 refresh token 被明确拒绝、或根本不存在刷新令牌时清除凭据：
+				// 两种情况下会话都不可续期，且 access token 刚被服务器以 401 拒绝
+				// ——它不是有效凭据。临时故障不清除（见上方 default 分支）。
+				if refreshRejected || refreshToken == "" {
+					_ = storage.ClearToken()
+					c.SetToken("")
+				}
 				return newHTTPStatusError(endpoint, 401, string(errBody))
 			}
 

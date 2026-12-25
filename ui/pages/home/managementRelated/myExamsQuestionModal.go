@@ -187,69 +187,88 @@ func showExamDetailPage(w fyne.Window, state *core.AppState, exam *network.MyExa
 			customElements.ShowCustomInformation(core.BankManageErrorMsgType, msg, w)
 			return
 		}
-		localQuestions := make([]core.Question, len(result.Items))
-		state.ModeMu.Lock()
-		state.PracticeRecordsMu.Lock()
-		state.PracticeRecords = make(map[string]string)
-		state.PracticeRecordsMu.Unlock()
-		state.ModeMu.Unlock()
-		for i, item := range result.Items {
-			var convertedOpts []core.Option
-			for _, k := range core.OptionLabels {
-				if text, ok := item.Options[k]; ok && text != "" {
-					convertedOpts = append(convertedOpts, core.Option{Label: k, Text: text})
-				}
-			}
-			if len(convertedOpts) == 0 {
-				for label, text := range item.Options {
-					convertedOpts = append(convertedOpts, core.Option{Label: label, Text: text})
-				}
-			}
-			var answers []string
-			cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(item.CorrectAnswer)
-			for _, char := range cleanAns {
-				answers = append(answers, string(char))
-			}
-			if len(answers) == 0 && item.CorrectAnswer != "" {
-				answers = append(answers, item.CorrectAnswer)
-			}
-			localQuestions[i] = core.Question{
-				ID: item.QuestionID,
-				// 规范 3.5.5：question_type 为线格式（英文），规范化为中文 UI 题型
-				// （幂等，兼容历史中文数据），确保 ShowPractice 题型分支正确匹配。
-				Type:    uiQuestionType(item.QuestionType),
-				Content: item.Content,
-				Options: convertedOpts,
-				Answers: answers,
-				Score:   1.0,
-			}
-			if item.UserAnswer != "" && item.UserAnswer != "null" {
-				state.PracticeRecordsMu.Lock()
-				state.PracticeRecords[item.QuestionID] = item.UserAnswer
-				state.PracticeRecordsMu.Unlock()
-			}
-		}
-		// CurrentList 替换必须在 ModeMu 内完成（见 core.PracticeState 并发约定）：
-		// ReplaceCurrentList 原子完成替换与 Index 收敛，避免与后台自动跳转协程
-		// 在锁内读取 len(CurrentList) 的 MovePracticeIndex 竞争。
-		state.ReplaceCurrentList(localQuestions)
-		// Title 与 Index 均由 ModeMu 保护；用原子 helper 一次设置，避免
-		// 绕过 helper 直接赋值或先后赋值产生不一致窗口。
-		// SetPracticeSession 会清除 ReviewOnly，回看模式必须在其后显式开启。
-		state.SetPracticeSession(exam.BankName+" - 考试详情", 0)
-		// 考试详情回看是只读会话：开启 ReviewOnly 跳过全部本地影子文件写入
-		// （答题记录/错题集/收藏集/删除记录）。回看页的切题、点选答案、收藏等
-		// 交互只影响内存展示状态；考试答案以服务端为准，不得回写本地题库影子文件。
-		state.SetReviewOnly(true)
-		// 回看页头部显示题库名（showPractice 读 CurrentFileName），故临时改写为
-		// 考试所属题库；退出时恢复原题库标识——否则 CurrentFileName 残留为考试
-		// 题库名，后续会话（题库重命名/删除等）会操作到错误题库。
-		prevFileName := state.CurrentFileName
-		state.CurrentFileName = exam.BankName
+		prevFileName := applyExamReviewSession(state, exam, result)
 		practiceRelated.ShowPractice(w, state, func(win fyne.Window, s *core.AppState) {
-			// 退出回看：先恢复题库标识，再返回考试列表页。
-			s.CurrentFileName = prevFileName
+			// 退出回看：恢复题库标识并清除只读标记，再返回考试列表页。
+			exitExamReviewSession(s, prevFileName)
 			onBack()
 		})
 	})
+}
+
+// applyExamReviewSession 将考试详情回看（只读）会话写入 state：清空当前答题记录、
+// 把服务端题目转换为本地格式、回填用户作答、替换 CurrentList、建立只读会话标记
+// ReviewOnly，并临时把 CurrentFileName 改写为考试所属题库名（回看页头部显示题库名）。
+// 返回进入回看前的 CurrentFileName，供退出时恢复（见 exitExamReviewSession）。
+func applyExamReviewSession(state *core.AppState, exam *network.MyExamItem, result *network.ExamDetailResult) string {
+	localQuestions := make([]core.Question, len(result.Items))
+	state.ModeMu.Lock()
+	state.PracticeRecordsMu.Lock()
+	state.PracticeRecords = make(map[string]string)
+	state.PracticeRecordsMu.Unlock()
+	state.ModeMu.Unlock()
+	for i, item := range result.Items {
+		var convertedOpts []core.Option
+		for _, k := range core.OptionLabels {
+			if text, ok := item.Options[k]; ok && text != "" {
+				convertedOpts = append(convertedOpts, core.Option{Label: k, Text: text})
+			}
+		}
+		if len(convertedOpts) == 0 {
+			for label, text := range item.Options {
+				convertedOpts = append(convertedOpts, core.Option{Label: label, Text: text})
+			}
+		}
+		var answers []string
+		cleanAns := strings.NewReplacer("、", "", ",", "", " ", "").Replace(item.CorrectAnswer)
+		for _, char := range cleanAns {
+			answers = append(answers, string(char))
+		}
+		if len(answers) == 0 && item.CorrectAnswer != "" {
+			answers = append(answers, item.CorrectAnswer)
+		}
+		localQuestions[i] = core.Question{
+			ID: item.QuestionID,
+			// 规范 3.5.5：question_type 为线格式（英文），规范化为中文 UI 题型
+			// （幂等，兼容历史中文数据），确保 ShowPractice 题型分支正确匹配。
+			Type:    uiQuestionType(item.QuestionType),
+			Content: item.Content,
+			Options: convertedOpts,
+			Answers: answers,
+			Score:   1.0,
+		}
+		if item.UserAnswer != "" && item.UserAnswer != "null" {
+			state.PracticeRecordsMu.Lock()
+			state.PracticeRecords[item.QuestionID] = item.UserAnswer
+			state.PracticeRecordsMu.Unlock()
+		}
+	}
+	// CurrentList 替换必须在 ModeMu 内完成（见 core.PracticeState 并发约定）：
+	// ReplaceCurrentList 原子完成替换与 Index 收敛，避免与后台自动跳转协程
+	// 在锁内读取 len(CurrentList) 的 MovePracticeIndex 竞争。
+	state.ReplaceCurrentList(localQuestions)
+	// Title 与 Index 均由 ModeMu 保护；用原子 helper 一次设置，避免
+	// 绕过 helper 直接赋值或先后赋值产生不一致窗口。
+	// SetPracticeSession 会清除 ReviewOnly，回看模式必须在其后显式开启。
+	state.SetPracticeSession(exam.BankName+" - 考试详情", 0)
+	// 考试详情回看是只读会话：开启 ReviewOnly 跳过全部本地影子文件写入
+	// （答题记录/错题集/收藏集/删除记录）。回看页的切题、点选答案、收藏等
+	// 交互只影响内存展示状态；考试答案以服务端为准，不得回写本地题库影子文件。
+	state.SetReviewOnly(true)
+	// 回看页头部显示题库名（showPractice 读 CurrentFileName），故临时改写为
+	// 考试所属题库；退出时恢复原题库标识——否则 CurrentFileName 残留为考试
+	// 题库名，后续会话（题库重命名/删除等）会操作到错误题库。
+	prevFileName := state.CurrentFileName
+	state.CurrentFileName = exam.BankName
+	return prevFileName
+}
+
+// exitExamReviewSession 退出考试详情回看会话：恢复进入回看前的题库标识，并清除
+// 只读标记 ReviewOnly。回看期间 storageRelated 依 ReviewOnly 跳过全部影子文件写入；
+// 若退出时不清除该标记，它会泄漏到后续页面——直接返回其他页面时，收藏/错题/答题
+// 进度等保存操作仍被只读门控静默跳过，造成进度丢失。因此清除 ReviewOnly 必须与
+// 恢复 CurrentFileName 一同在退出回看时完成。
+func exitExamReviewSession(state *core.AppState, prevFileName string) {
+	state.CurrentFileName = prevFileName
+	state.SetReviewOnly(false)
 }

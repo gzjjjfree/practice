@@ -61,6 +61,9 @@ type MockAPIClient struct {
 func (m *MockAPIClient) GetToken() string      { return m.token }
 func (m *MockAPIClient) SetToken(token string) { m.token = token }
 func (m *MockAPIClient) Login(username, password string) (*network.LoginData, error) {
+	// 与真实 APIClient.Login 行为一致：成功响应后先行 SetToken(新令牌) 再返回，
+	// 供回归测试验证 core 登录失败路径的令牌清理。
+	m.SetToken("mock-token")
 	return &network.LoginData{Token: "mock-token", RefreshToken: "mock-refresh"}, nil
 }
 func (m *MockAPIClient) RefreshToken(refreshToken string) (*network.RefreshData, error) {

@@ -101,6 +101,36 @@ func TestIsRetryable_NonAPIError(t *testing.T) {
 	}
 }
 
+// isRefreshTokenRejected 只把服务器对 refresh token 的明确拒绝（HTTP 401/403
+// 或业务码 401/403）判为可清除凭据；网络错误、超时、5xx、429 限流、解析失败
+// 等临时故障一律保留凭据（见 request.go 401 清理路径）。
+func TestIsRefreshTokenRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain error", errors.New("boom"), false},
+		{"network error", newNetworkError("/auth/refresh", errors.New("connection refused")), false},
+		{"http 503", newHTTPStatusError("/auth/refresh", 503, ""), false},
+		{"http 429 rate limit", newHTTPStatusError("/auth/refresh", 429, ""), false},
+		{"http 408 timeout", newHTTPStatusError("/auth/refresh", 408, ""), false},
+		{"parse error", newParseError("/auth/refresh", errors.New("bad json")), false},
+		{"http 401", newHTTPStatusError("/auth/refresh", 401, ""), true},
+		{"http 403", newHTTPStatusError("/auth/refresh", 403, ""), true},
+		{"business code 401 invalid refresh token", newServerCodeError("/auth/refresh", 401, "invalid refresh token"), true},
+		{"business code 403", newServerCodeError("/auth/refresh", 403, "forbidden"), true},
+		{"business code 429", newServerCodeError("/auth/refresh", 429, "rate limit exceeded"), false},
+		{"business code 400", newServerCodeError("/auth/refresh", 400, "invalid request body"), false},
+	}
+	for _, c := range cases {
+		if got := isRefreshTokenRejected(c.err); got != c.want {
+			t.Errorf("%s: isRefreshTokenRejected = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestAPIError_RetrySuggestionMapping(t *testing.T) {
 	// RetrySuggestion 仅在 Retryable=true 时返回文案；401/403 虽在 RetrySuggestion 中单独处理，
 	// 但 newHTTPStatusError 未将其标记为可重试，故返回空串——这是预期行为。

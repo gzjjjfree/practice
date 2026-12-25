@@ -281,8 +281,12 @@ func (c *APIClient) refreshTokenLocked(refreshToken string) (*RefreshData, error
 	atomic.AddInt64(&c.refreshVersion, 1)
 	if resp.Data.RefreshToken != "" {
 		if storage := NewTokenStorage(); storage != nil {
-			// 持久化失败不阻断刷新（内存令牌已更新）；下次刷新仍可用旧文件值重试。
-			_ = storage.SaveRefreshToken(resp.Data.RefreshToken)
+			// 旧 refresh token 已被服务端轮转作废：持久化失败不阻断本次刷新
+			// （内存令牌已更新），但存储中仍是已作废的旧令牌，下次刷新或重启
+			// 必然失败。必须显式留痕，不能静默吞掉。
+			if err := storage.SaveRefreshToken(resp.Data.RefreshToken); err != nil {
+				slog.Error("failed to persist rotated refresh token; stored token is now invalid, session will not survive next refresh or restart", "err", err)
+			}
 		}
 	}
 	return &resp.Data, nil

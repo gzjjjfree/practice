@@ -3,6 +3,7 @@ package network
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // Kind values classify server business errors for programmatic handling
@@ -128,4 +129,31 @@ func newParseError(action string, err error) *APIError {
 		Message:   err.Error(),
 		Retryable: false,
 	}
+}
+
+// isRefreshTokenRejected 判定刷新失败是否为服务器对 refresh token 的明确拒绝。
+//
+// 规范 3.1.2：refresh token 无效、过期、类型不符或已因改密码作废时，刷新接口
+// 返回 401 "invalid refresh token"（S1：改密码后旧 refresh token 刷新同样返回
+// 401）。这是唯一可以据此清除本地凭据的信号。
+//
+// 其余失败——网络错误、超时、5xx、429 限流、响应体无法解析——都不能说明
+// refresh token 已失效：凭据可能仍然有效，后续请求可重试刷新。若据此清除
+// 凭据，一次临时网络抖动就会把会话放大成强制重新登录。
+//
+// 判定同时覆盖两种到达形态：HTTP 层拒绝（非 JSON 响应体 → HTTPStatus）与
+// 业务层拒绝（{code,msg} 信封 → Code，doRequestWithContext 对非 2xx JSON 体
+// 的包装结果）。
+func isRefreshTokenRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.HTTPStatus == http.StatusUnauthorized ||
+		apiErr.HTTPStatus == http.StatusForbidden ||
+		apiErr.Code == http.StatusUnauthorized ||
+		apiErr.Code == http.StatusForbidden
 }
