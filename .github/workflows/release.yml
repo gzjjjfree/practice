@@ -3,8 +3,19 @@ name: Cross Platform Release
 on:
   push:
     tags:
-      - "v*" # 当推送 v1.0.0 等标签时触发
-  workflow_dispatch: #
+      - "v*" # 当推送 v1.0.0 等标签时触发：构建全部平台并创建 GitHub Release
+  workflow_dispatch: # 手动触发（Run workflow）：可选择只构建某个平台进行单独测试
+    inputs:
+      platforms:
+        description: "选择要构建的平台。手动触发仅构建所选平台并上传 Artifact（在运行页面下载），不创建 Release；正式发布请推送 v* 标签。"
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - android
+          - macos
+          - ios
 
 # ✨ 强制赋予当前工作流的 GITHUB_TOKEN 写入 Release 的权限
 permissions:
@@ -12,6 +23,8 @@ permissions:
 
 jobs:
   build-android:
+    # 标签推送构建全部平台；手动触发时按 platforms 输入选择构建
+    if: github.event_name == 'push' || github.event.inputs.platforms == 'all' || github.event.inputs.platforms == 'android'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -108,6 +121,7 @@ jobs:
             *.aab
 
   build-macos:
+    if: github.event_name == 'push' || github.event.inputs.platforms == 'all' || github.event.inputs.platforms == 'macos'
     runs-on: macos-latest
     steps:
       - name: Checkout Code
@@ -158,6 +172,7 @@ jobs:
   #   用 Apple ID 重签名后安装（安装方法详见 GitHub Release 说明）。
   # ---------------------------------------------------------------------------
   build-ios:
+    if: github.event_name == 'push' || github.event.inputs.platforms == 'all' || github.event.inputs.platforms == 'ios'
     runs-on: macos-latest
     steps:
       - name: Checkout Code
@@ -375,6 +390,8 @@ jobs:
 
   create-release:
     needs: [build-android, build-macos, build-ios]
+    # 仅标签推送时创建 Release；手动触发属于测试构建，产物只上传为 Artifact，不发布
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
