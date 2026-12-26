@@ -143,6 +143,176 @@ jobs:
           name: macos-app
           path: "*.zip"
 
+  # ---------------------------------------------------------------------------
+  # iOS 构建：产出【未签名】.ipa，用于侧载（Side-load）/ 设备端自签名安装
+  #
+  # 为什么不用 fyne release/package：
+  #   fyne 的 iOS 打包（goIOSBuild）内部强制要求 Apple 签名证书
+  #   （DetectIOSTeamID 找不到证书即报错），无法产出未签名包。
+  #   因此这里绕过 fyne 的签名流程，手动复刻其 iOS 构建步骤：
+  #     1) 用 iOS SDK 工具链（xcrun/clang + CGO）交叉编译 Go 代码为 arm64 二进制
+  #     2) 手动组装 .app：main 二进制 + Info.plist + actool 编译的图标
+  #     3) 打包 Payload/Practice.app 并 zip 为 Practice.ipa
+  #   全程无需证书/描述文件/Team ID，也无需配置任何 iOS 签名 Secrets。
+  #   产出的 .ipa 未签名，由 ESign / SideStore / AltStore 等工具在设备端
+  #   用 Apple ID 重签名后安装（安装方法详见 GitHub Release 说明）。
+  # ---------------------------------------------------------------------------
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+
+      - name: Build iOS (未签名 .ipa)
+        run: |
+          set -euo pipefail
+
+          # ---------- 版本号 ----------
+          RAW_VERSION=${GITHUB_REF#refs/tags/}
+          # 如果 RAW_VERSION 看起来不像版本号（比如是 main 或 master), 则设为 0.0.1
+          if [[ $RAW_VERSION =~ ^v?[0-9] ]]; then
+            CLEAN_VERSION=$(echo $RAW_VERSION | sed 's/^v//')
+          else
+            CLEAN_VERSION="0.0.1"
+          fi
+          # 使用 GitHub 的运行次数作为 Build ID，确保它是递增的正整数
+          BUILD_ID=${{ github.run_number }}
+          echo "Final App Version: $CLEAN_VERSION"
+          echo "Final Build ID: $BUILD_ID"
+
+          APP_NAME="Practice"
+          BUNDLE_ID="com.gzjjjfree.practice"
+          IOS_MIN_VERSION="12.0"
+
+          # ---------- 1. iOS 工具链（复刻 fyne darwinEnv[arm64]）----------
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          CLANG="$(xcrun --sdk iphoneos --find clang)"
+          echo "iOS SDK: $SDK_PATH"
+
+          export GOOS=ios
+          export GOARCH=arm64
+          export CC="$CLANG"
+          export CXX="${CLANG}++"
+          export CGO_ENABLED=1
+          CGO_FLAGS="-isysroot $SDK_PATH -miphoneos-version-min=$IOS_MIN_VERSION -arch arm64"
+          export CGO_CFLAGS="$CGO_FLAGS"
+          export CGO_CXXFLAGS="$CGO_FLAGS"
+          export CGO_LDFLAGS="$CGO_FLAGS"
+
+          # ---------- 2. 交叉编译 Go 代码为 iOS arm64 二进制 ----------
+          APP_DIR="$APP_NAME.app"
+          rm -rf "$APP_DIR"
+          mkdir -p "$APP_DIR"
+          go build -ldflags="-w" -o "$APP_DIR/main" .
+          file "$APP_DIR/main" || true
+
+          # ---------- 3. 生成 Info.plist（复刻 fyne infoplistTmpl）----------
+          cat > "$APP_DIR/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleExecutable</key>
+            <string>main</string>
+            <key>CFBundleIdentifier</key>
+            <string>${BUNDLE_ID}</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>${APP_NAME}</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${CLEAN_VERSION}</string>
+            <key>CFBundleSignature</key>
+            <string>????</string>
+            <key>CFBundleVersion</key>
+            <string>${BUILD_ID}</string>
+            <key>CFBundleIconName</key>
+            <string>AppIcon</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UIRequiredDeviceCapabilities</key>
+            <array>
+              <string>arm64</string>
+            </array>
+            <key>UIRequiresFullScreen</key>
+            <true/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UISupportedInterfaceOrientations~ipad</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationPortraitUpsideDown</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+
+          # ---------- 4. 图标（sips 缩放 + actool 编译，best-effort，失败不阻断）----------
+          rm -rf build_ios
+          mkdir -p build_ios/Images.xcassets/AppIcon.appiconset
+          cat > build_ios/Images.xcassets/Contents.json <<'JSON'
+          {
+            "info" : { "author" : "xcode", "version" : 1 }
+          }
+          JSON
+          cat > build_ios/Images.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {
+            "images" : [
+              { "filename" : "Icon_120.png", "idiom" : "iphone", "scale" : "2x", "size" : "60x60" },
+              { "filename" : "Icon_180.png", "idiom" : "iphone", "scale" : "3x", "size" : "60x60" },
+              { "filename" : "Icon_76.png", "idiom" : "ipad", "scale" : "1x", "size" : "76x76" },
+              { "filename" : "Icon_152.png", "idiom" : "ipad", "scale" : "2x", "size" : "76x76" },
+              { "filename" : "Icon_1024.png", "idiom" : "ios-marketing", "scale" : "1x", "size" : "1024x1024" }
+            ],
+            "info" : { "author" : "xcode", "version" : 1 }
+          }
+          JSON
+          for SZ in 1024 180 120 76 152; do
+            sips -o "build_ios/Images.xcassets/AppIcon.appiconset/Icon_${SZ}.png" -Z "$SZ" Icon.png >/dev/null 2>&1 || true
+          done
+          if xcrun actool build_ios/Images.xcassets --compile "$APP_DIR" \
+              --platform iphoneos --target-device iphone --target-device ipad \
+              --minimum-deployment-target "$IOS_MIN_VERSION" --app-icon AppIcon \
+              --output-format human-readable-text --output-partial-info-plist /dev/null >/dev/null 2>&1; then
+            echo "图标已编译为 Assets.car。"
+          else
+            rm -f "$APP_DIR/Assets.car"
+            echo "::warning::图标编译失败，应用将使用默认图标（不影响安装与运行）。"
+          fi
+          rm -rf build_ios
+
+          # ---------- 5. 打包未签名 .ipa ----------
+          rm -rf Payload
+          mkdir -p Payload
+          mv "$APP_DIR" Payload/
+          zip -qry "$APP_NAME.ipa" Payload
+          rm -rf Payload
+
+          # ---------- 6. 校验产物 ----------
+          ls -la "$APP_NAME.ipa"
+          echo "Success! $APP_NAME.ipa (unsigned) has been generated."
+
+      - name: Upload iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: "*.ipa"
+
   #build-docker:  # 由于版本问题，不再适配 docker 编译
   #  runs-on: ubuntu-latest
   #
@@ -204,7 +374,7 @@ jobs:
   #        path: fyne-cross/dist/android-arm64/Practice.apk
 
   create-release:
-    needs: [build-android, build-macos]
+    needs: [build-android, build-macos, build-ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,9 +399,35 @@ jobs:
           # 4. 处理 macOS 版
           cp macos-app/*.zip release_assets/
 
+          # 5. 处理 iOS 版 (未签名 .ipa，需侧载安装，安装方法见 Release 说明)
+          cp ios-ipa/*.ipa release_assets/
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release_assets/*
+          body: |
+            ## 安装说明
+
+            ### Android
+            - 下载 `Practice.apk`（不要下载 `.aab`）。
+            - 在设备上启用「允许安装未知来源应用」后点击安装。
+
+            ### macOS
+            - 下载 `Practice_macOS_arm64.zip`，解压后将 `Practice.app` 拖入「应用程序」。
+            - 首次打开若提示无法验证开发者，请到 系统设置 → 隐私与安全性 点击「仍要打开」。
+
+            ### iOS（未签名 .ipa，需侧载安装）
+            本版本为**未签名** .ipa，无法直接安装，需用侧载工具以你的 Apple ID 重签名后安装。
+
+            **推荐工具**：ESign、SideStore、AltStore、Sideloadly
+
+            **步骤**：
+            1. 下载 `Practice.ipa`。
+            2. 用上述任一工具导入 `Practice.ipa`，用你的 Apple ID 签名并安装到设备。
+            3. 启用开发者模式：设置 → 隐私与安全性 → 开发者模式。
+            4. 首次打开时，到 设置 → 通用 → VPN与设备管理 信任开发者描述文件。
+
+            > 免费 Apple ID 签名的 App 有效期约 7 天，到期需重新签名安装（SideStore / AltStore 可自动续期）。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
