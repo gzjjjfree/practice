@@ -18,6 +18,14 @@ jobs:
       with:
         go-version-file: go.mod
 
+    # fyne 的传递依赖 go-gl/gl、go-gl/glfw 在 cgo 编译时需要系统图形库：
+    # gl.pc（pkg-config）、Wayland/X11/XKB 头文件，否则 go vet / go test 直接编译失败。
+    # 依赖集参照 fyne 官方 CI（platform_tests.yml）。
+    - name: Install Linux graphics dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install --no-install-recommends libgl1-mesa-dev libwayland-dev libx11-dev libxkbcommon-dev xorg-dev
+
     - name: Run vet
       run: go vet ./...
 
